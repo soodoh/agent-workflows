@@ -123,6 +123,12 @@ jobs:
             "Bash(gh pr review:*)" "Bash(gh pr merge:*)" "Bash(gh pr comment:*)" "Bash(gh issue comment:*)"
             --json-schema '{"type":"object","additionalProperties":false,"required":["verdict","summary","body"],"properties":{"verdict":{"type":"string","enum":["pass","changes","human"]},"summary":{"type":"string","maxLength":600},"body":{"type":"string"}}}'
 
+      - name: Summarize the session
+        if: always() && steps.claude.outputs.execution_file != ''
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: '"$AGENT_WORKFLOWS_DIR/scripts/session-summary.sh"'
+
       - name: Mint the publish token
         id: publish-token
         if: always() && steps.setup.outcome == 'success'

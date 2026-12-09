@@ -95,6 +95,7 @@ jobs:
           setup-command: ${{ inputs.setup-command || vars.AGENT_SETUP_COMMAND || 'bun install --frozen-lockfile' }}
 
       - name: Fix
+        id: claude
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         env:
           ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
@@ -121,3 +122,9 @@ jobs:
             --effort high
             --permission-mode bypassPermissions
             --append-system-prompt-file ${{ steps.setup.outputs.prompt-file }}
+
+      - name: Summarize the session
+        if: always() && steps.claude.outputs.execution_file != ''
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: '"$AGENT_WORKFLOWS_DIR/scripts/session-summary.sh"'
