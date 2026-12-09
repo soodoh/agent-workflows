@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Find open agent PRs that conflict with their base and dispatch fix with
+# reason=conflict, once per head commit and at most MAX_ATTEMPTS times per PR,
+# then hand the PR to the owner. A PR branched before a sibling merged can
+# otherwise sit with auto-merge on and no CI, never merging.
+#
+# Attempts are marker comments (CONFLICT_FIX_MARKER plus the head SHA) that the
+# Agent App posts on the PR. GitHub computes mergeability lazily, so a PR still
+# UNKNOWN is left for the next run (every issue close and the daily sweep).
+#
+# Environment:
+#   REPO           owner/name
+#   MAX_ATTEMPTS   default 2
+#   DRY_RUN=1      list what would happen without writing
+#   GH_TOKEN       Agent App token: issues, pull_requests write; actions write
+set -euo pipefail
+# shellcheck source=lib/common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+
+require_env REPO
+MAX_ATTEMPTS="${MAX_ATTEMPTS:-2}"
+
+prs="$(gh pr list -R "$REPO" --state open --author "app/$(agent_app_slug)" --limit 100 \
+  --json number,headRefName --jq '.[] | select(.headRefName | startswith("agent/")) | .number')"
+
+conflicting=()
+for pr in $prs; do
+  json="$(gh pr view "$pr" -R "$REPO" --json mergeable,headRefOid,isDraft)"
+  [[ "$(jq -r '.mergeable' <<<"$json")" == "CONFLICTING" ]] || continue
+  [[ "$(jq -r '.isDraft' <<<"$json")" == "false" ]] || continue
+  sha="$(jq -r '.headRefOid' <<<"$json")"
+  markers="$(marker_comments "$REPO" "$pr" "$CONFLICT_FIX_MARKER")"
+  if grep -qF "$sha" <<<"$markers"; then
+    log "#$pr: a conflict fix was already dispatched for $sha"
+    continue
+  fi
+  attempts="$(grep -c . <<<"$markers" || true)"
+  conflicting+=("$pr")
+  if [[ "${DRY_RUN:-}" == "1" ]]; then
+    log "#$pr conflicts at $sha after $attempts attempt(s): would $( ((attempts >= MAX_ATTEMPTS)) && echo escalate || echo fix)"
+    continue
+  fi
+  if ((attempts >= MAX_ATTEMPTS)); then
+    escalate "$REPO" "$pr" "this PR still conflicts with its base after $attempts automatic rebase attempts."
+  else
+    gh pr comment "$pr" -R "$REPO" --body "$CONFLICT_FIX_MARKER $sha
+This PR conflicts with its base. Dispatching a rebase, attempt $((attempts + 1)) of $MAX_ATTEMPTS." >/dev/null
+    dispatch "$REPO" fix "$pr" conflict
+  fi
+done
+
+out conflicting "${conflicting[*]:-}"
+summary "Conflicting agent PRs: ${conflicting[*]:-none}$([[ "${DRY_RUN:-}" == "1" ]] && echo ' (dry run)')"

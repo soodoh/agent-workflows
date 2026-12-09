@@ -46,8 +46,8 @@ jobs:
         with:
           client-id: ${{ vars.AGENT_APP_ID }}
           private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
-          permission-issues: read
-          permission-pull-requests: read
+          permission-issues: write
+          permission-pull-requests: write
           permission-actions: write
       - name: Find and dispatch unblocked issues
         env:
@@ -56,3 +56,11 @@ jobs:
           CLOSED: ${{ inputs.closed }}
           LIMIT: ${{ inputs.limit }}
         run: find-unblocked.sh
+
+      # A sibling merge can leave an open agent PR conflicting; send it back
+      # to fix for a rebase.
+      - name: Rebase conflicting agent PRs
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: find-conflicts.sh

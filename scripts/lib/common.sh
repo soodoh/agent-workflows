@@ -200,6 +200,17 @@ review_failures() {
 CI_FIX_MARKER="<!-- agent:ci-fix -->"
 # Appended by the retro to each run-notes comment it reviewed.
 RETRO_MARKER="<!-- agent:retro-reviewed -->"
+# Posted on a PR before each conflict fix; the head SHA follows it.
+CONFLICT_FIX_MARKER="<!-- agent:conflict-fix -->"
+# Posted on an issue when an implement run ends without a PR.
+NO_PR_MARKER="<!-- agent:no-pr -->"
+
+# marker_comments REPO NUMBER MARKER: bodies of the Agent App's comments on an
+# issue or PR that contain MARKER, one JSON string per line.
+marker_comments() {
+  gh api --paginate "repos/$1/issues/$2/comments?per_page=100" \
+    --jq ".[] | select(.user.login == \"$AGENT_BOT\" and (.body | contains(\"$3\"))) | .body | tojson"
+}
 ci_fix_attempts() {
   gh api --paginate "repos/$1/issues/$2/comments?per_page=100" \
     --jq ".[] | select(.user.login == \"$AGENT_BOT\" and (.body | contains(\"$CI_FIX_MARKER\"))) | .id" |
