@@ -167,6 +167,30 @@ else
   run gh api -X PATCH "repos/$repo" -F allow_auto_merge=true --silent
 fi
 
+# 4b. Actions event policy -------------------------------------------------
+# GitHub blocks pull_request_target on public repos unless an Actions policy
+# allows it. The review needs it, so allow it for agents.yml only; the policy's
+# event list is an allow-list, so it names every event agents.yml uses. Other
+# workflows keep GitHub's default.
+say "Actions event policy"
+policy_name="Agents workflow events"
+api_version="X-GitHub-Api-Version: 2026-03-10"
+policy_body="$(jq -n --arg name "$policy_name" '{
+  name: $name, enforcement: "active",
+  conditions: {workflow_path: {include: [".github/workflows/agents.yml"], exclude: []}},
+  rules: [{type: "restrict_action_events", parameters: {allowed_events:
+    ["issues", "issue_comment", "pull_request_target", "workflow_run", "workflow_dispatch", "schedule"]}}]
+}')"
+policy_id="$(gh api -H "$api_version" "repos/$repo/actions/policies" 2>/dev/null |
+  jq -r --arg n "$policy_name" '.policies[]? | select(.name == $n) | .id' || true)"
+if [[ -n "$policy_id" ]]; then
+  say "  update policy $policy_id"
+  run gh api -H "$api_version" -X PUT "repos/$repo/actions/policies/$policy_id" --input - --silent <<<"$policy_body"
+else
+  say "  create policy '$policy_name'"
+  run gh api -H "$api_version" -X POST "repos/$repo/actions/policies" --input - --silent <<<"$policy_body"
+fi
+
 # 5. Secrets --------------------------------------------------------------
 say "Secrets to add to the 'agents' environment (not set by this script):"
 say "  AGENT_APP_PRIVATE_KEY   PEM private key of the agent App"
