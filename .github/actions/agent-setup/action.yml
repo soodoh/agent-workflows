@@ -259,6 +259,8 @@ runs:
           echo "ANTHROPIC_DEFAULT_SONNET_MODEL=claude-sonnet-5-5"
           echo "ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-5-5"
           echo "DISABLE_AUTOUPDATER=1"
+          # gh then targets this repo from any directory, not only the clone.
+          echo "GH_REPO=$GITHUB_REPOSITORY"
           echo "AGENT_WORKFLOWS_DIR=$root"
         } >>"$GITHUB_ENV"
         echo "$root/scripts" >>"$GITHUB_PATH"
