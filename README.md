@@ -13,7 +13,7 @@ PR by the agent App or Renovate ──> review ──> agent-review check run (s
 CI fails on an agent/* branch ──> ci-failure ──> fix (2 attempts) ──> ready-for-human
 issue closed / daily sweep ──> unblock ──> implement for issues with no open blockers
 owner comments on an agent-waiting thread ──> respond ──> re-runs the waiting stage
-weekly ──> retro ──> issues labelled retro + needs-triage
+10 run notes, or one a week old ──> retro ──> issues labelled retro + needs-triage
 manual ──> smoke
 ```
 
@@ -27,7 +27,7 @@ manual ──> smoke
 | `fix.yml` | dispatch `task=fix` with `reason=review\|ci\|owner` | Sonnet, high (Opus with `model:opus`) | Push follow-up commits to the agent PR |
 | `ci-failure.yml` | `workflow_run` of CI, failed, on `agent/*` | none | Dispatches `fix` (max 2 per PR), then escalates |
 | `unblock.yml` | `issues: closed`, daily schedule, or dispatch `task=sweep` | none | Dispatches `implement` for unblocked issues (3 per close, 5 per sweep) |
-| `retro.yml` | weekly schedule, or dispatch `task=retro` | Opus, high | `/retro` on a week of run notes, files issues |
+| `retro.yml` | each run-notes comment, daily schedule, or dispatch `task=retro` | Opus, high (only when due) | `/retro` on the activity since the last retro once 10 run notes are pending or the oldest is 7 days old (dispatch always runs), files issues, then marks the notes it reviewed |
 | `smoke.yml` | dispatch `task=smoke` | Haiku | End-to-end setup check, results in the step summary |
 
 Follow-up stages start with `gh workflow run agents.yml --ref main` using an Agent App token. App-token events trigger workflows; `GITHUB_TOKEN` events don't, which is why the gate jobs use `GITHUB_TOKEN` for the `agent-working` claim (it must not start anything).
@@ -85,7 +85,7 @@ One App, `soodoh-agent` (bot login `soodoh-agent[bot]`, kept in `vars.AGENT_BOT_
 | ci-failure | contents, issues, pull_requests, actions: write |
 | respond | issues, actions: write; pull_requests: read |
 | unblock | actions: write; issues, pull_requests: read |
-| retro | issues: write; contents, pull_requests, actions: read (current repo and `agent-workflows`) |
+| retro | issues: write; contents, pull_requests, actions: read (current repo and `agent-workflows`). A separate issues and pull_requests write token, not given to the session, marks the reviewed run notes |
 | smoke | contents, issues: read |
 
 Commits are authored and committed as `<slug>[bot] <ID+<slug>[bot]@users.noreply.github.com>`, with the ID looked up at runtime. The managed settings set `attribution` to empty strings, so Claude Code adds no co-author trailer or "Generated with" line, and the unattended rules forbid them too. `claude-code-action` only adds `Co-authored-by` trailers in tag mode; these workflows always pass a `prompt`, which selects agent mode.
@@ -141,7 +141,7 @@ Sessions run with `--permission-mode bypassPermissions` on ephemeral GitHub runn
 | `agent-waiting` | agents | Asked `@soodoh` a question; the owner's next comment resumes the stage |
 | `model:opus` | owner, triage, to-tickets | Implement and fix with Opus |
 | `ready-for-human` | escalations, triage | The automation stops here |
-| `retro` | retro | Filed by the weekly retro |
+| `retro` | retro | Filed by the retro |
 
 ## Unattended rules
 

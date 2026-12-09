@@ -77,7 +77,7 @@ say "Labels"
 labels=(
   "agent-working|5319e7|An agent is working on this issue"
   "agent-waiting|fbca04|An agent asked the owner a question and stopped"
-  "retro|c5def5|Filed by the weekly agent retro"
+  "retro|c5def5|Filed by the agent retro"
   "model:opus|0e8a16|Implement with Opus instead of Sonnet"
   "needs-triage|ededed|Maintainer needs to evaluate"
   "needs-info|d876e3|Waiting on the reporter"
