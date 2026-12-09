@@ -1,0 +1,47 @@
+name: respond
+
+# The owner commented on an issue or PR labelled agent-waiting. Remove the
+# label and dispatch the stage that was waiting (spec -> to-tickets,
+# untriaged -> triage, agent PR -> fix, otherwise implement).
+
+on:
+  workflow_call:
+    inputs:
+      number:
+        description: Issue or PR number.
+        type: string
+        required: true
+    secrets:
+      AGENT_APP_PRIVATE_KEY:
+        required: false
+
+permissions: {}
+
+jobs:
+  respond:
+    # Only the owner's own comments resume a stage.
+    if: github.actor == 'soodoh' && github.event.comment.user.login == 'soodoh'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: agents
+      deployment: false
+    permissions: {}
+    steps:
+      - uses: soodoh/agent-workflows/.github/actions/tools@main
+      - name: Mint the Agent App token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: read
+          permission-actions: write
+      - name: Resume the waiting stage
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ inputs.number }}
+          COMMENTER: ${{ github.event.comment.user.login }}
+        run: respond.sh

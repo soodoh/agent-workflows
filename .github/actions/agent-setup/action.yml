@@ -1,0 +1,296 @@
+name: Agent setup
+description: >-
+  Prepare a runner for a Claude Code agent: mint a scoped Agent App token, join
+  the tailnet, check the LLM proxy, lock the models down with managed settings,
+  set the bot's git identity, check the repo out and install its dependencies.
+  The proxy key is not exported; pass it to the Claude step as ANTHROPIC_API_KEY.
+
+inputs:
+  app-id:
+    description: Numeric ID of the Agent App (vars.AGENT_APP_ID).
+    required: true
+  private-key:
+    description: PEM private key of the Agent App (secrets.AGENT_APP_PRIVATE_KEY).
+    required: true
+  repositories:
+    description: Extra repository names for the token, comma-separated. Empty scopes it to the current repository only.
+    default: ""
+  permission-contents:
+    description: Token permission, read or write. Empty leaves it out.
+    default: ""
+  permission-issues:
+    description: Token permission, read or write. Empty leaves it out.
+    default: ""
+  permission-pull-requests:
+    description: Token permission, read or write. Empty leaves it out.
+    default: ""
+  permission-actions:
+    description: Token permission, read or write. Empty leaves it out.
+    default: ""
+  permission-workflows:
+    description: Token permission, write only. Empty leaves it out.
+    default: ""
+  permission-checks:
+    description: Token permission, read or write. Empty leaves it out.
+    default: ""
+  permission-statuses:
+    description: Token permission, read or write. Empty leaves it out.
+    default: ""
+  tailscale-client-id:
+    description: Tailscale OAuth or workload identity client ID (vars.TS_OAUTH_CLIENT_ID).
+    required: true
+  tailscale-audience:
+    description: Workload identity audience (vars.TS_AUDIENCE). When set, the runner joins with GitHub OIDC and needs id-token write.
+    default: ""
+  tailscale-oauth-secret:
+    description: OAuth client secret (secrets.TS_OAUTH_SECRET). Used when no audience is set.
+    default: ""
+  tailscale-tags:
+    description: Tags for the ephemeral node.
+    default: tag:gha-agent
+  proxy-base-url:
+    description: Base URL of the LLM proxy (vars.AGENT_PROXY_BASE_URL).
+    required: true
+  proxy-api-key:
+    description: Proxy API key (secrets.AGENT_PROXY_API_KEY). Used only for the connectivity check here.
+    required: true
+  checkout:
+    description: Check the repository out with the App token.
+    default: "true"
+  ref:
+    description: Ref to check out. Empty uses the event's default.
+    default: ""
+  fetch-depth:
+    description: Commits to fetch. 0 fetches all history and branches.
+    default: "0"
+  setup-command:
+    description: Command that installs the repo's dependencies after Bun is set up from package.json. "none" skips Bun and the command.
+    default: bun install --frozen-lockfile
+
+outputs:
+  token:
+    description: The scoped installation token.
+    value: ${{ steps.token.outputs.token }}
+  bot-name:
+    description: The App's bot login, e.g. soodoh-agent[bot].
+    value: ${{ steps.identity.outputs.bot-name }}
+  bot-id:
+    description: The bot user's numeric ID.
+    value: ${{ steps.identity.outputs.bot-id }}
+  prompt-file:
+    description: Absolute path of prompts/unattended.md, for --append-system-prompt-file.
+    value: ${{ steps.paths.outputs.prompt-file }}
+  scripts-dir:
+    description: Absolute path of the scripts directory (also put on PATH).
+    value: ${{ steps.paths.outputs.scripts-dir }}
+  bun-path:
+    description: Bun executable installed for the repo, or empty when setup was skipped.
+    value: ${{ steps.bun.outputs.bun-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check inputs
+      id: check
+      shell: bash
+      env:
+        PERMS: >-
+          ${{ inputs.permission-contents }}${{ inputs.permission-issues }}${{ inputs.permission-pull-requests }}${{
+          inputs.permission-actions }}${{ inputs.permission-workflows }}${{ inputs.permission-checks }}${{
+          inputs.permission-statuses }}
+        TS_CLIENT_ID: ${{ inputs.tailscale-client-id }}
+        TS_AUDIENCE: ${{ inputs.tailscale-audience }}
+        TS_SECRET: ${{ inputs.tailscale-oauth-secret }}
+        APP_ID: ${{ inputs.app-id }}
+        APP_KEY: ${{ inputs.private-key }}
+        PROXY_URL: ${{ inputs.proxy-base-url }}
+        PROXY_KEY: ${{ inputs.proxy-api-key }}
+        EXTRA_REPOS: ${{ inputs.repositories }}
+      run: |
+        fail=0
+        need() { if [[ -z "${!1}" ]]; then echo "::error::$2"; fail=1; fi; }
+        need PERMS "agent-setup needs at least one permission-* input; an unscoped token gets every App permission."
+        need APP_ID "vars.AGENT_APP_ID is not set."
+        need APP_KEY "secrets.AGENT_APP_PRIVATE_KEY is empty. Is the job in the 'agents' environment, and does the caller pass secrets: inherit?"
+        need PROXY_URL "vars.AGENT_PROXY_BASE_URL is not set."
+        need PROXY_KEY "secrets.AGENT_PROXY_API_KEY is empty."
+        need TS_CLIENT_ID "vars.TS_OAUTH_CLIENT_ID is not set."
+        if [[ -z "$TS_AUDIENCE" && -z "$TS_SECRET" ]]; then
+          echo "::error::Set vars.TS_AUDIENCE (workload identity) or secrets.TS_OAUTH_SECRET (OAuth client)."
+          fail=1
+        fi
+        [[ "$fail" == 0 ]] || exit 1
+        if [[ -n "$EXTRA_REPOS" ]]; then
+          echo "repositories=${GITHUB_REPOSITORY#*/},$EXTRA_REPOS" >>"$GITHUB_OUTPUT"
+        fi
+
+    - name: Mint the Agent App token
+      id: token
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      with:
+        client-id: ${{ inputs.app-id }}
+        private-key: ${{ inputs.private-key }}
+        repositories: ${{ steps.check.outputs.repositories }}
+        permission-contents: ${{ inputs.permission-contents }}
+        permission-issues: ${{ inputs.permission-issues }}
+        permission-pull-requests: ${{ inputs.permission-pull-requests }}
+        permission-actions: ${{ inputs.permission-actions }}
+        permission-workflows: ${{ inputs.permission-workflows }}
+        permission-checks: ${{ inputs.permission-checks }}
+        permission-statuses: ${{ inputs.permission-statuses }}
+
+    - name: Look up the bot identity
+      id: identity
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.token.outputs.token }}
+        SLUG: ${{ steps.token.outputs.app-slug }}
+      run: |
+        name="${SLUG}[bot]"
+        id="$(gh api "/users/${SLUG}%5Bbot%5D" --jq .id)"
+        email="${id}+${name}@users.noreply.github.com"
+        {
+          echo "bot-name=$name"
+          echo "bot-id=$id"
+          echo "bot-email=$email"
+        } >>"$GITHUB_OUTPUT"
+        # Author and committer are both the bot.
+        {
+          echo "GIT_AUTHOR_NAME=$name"
+          echo "GIT_AUTHOR_EMAIL=$email"
+          echo "GIT_COMMITTER_NAME=$name"
+          echo "GIT_COMMITTER_EMAIL=$email"
+        } >>"$GITHUB_ENV"
+        git config --global user.name "$name"
+        git config --global user.email "$email"
+
+    - name: Join the tailnet (workload identity)
+      if: inputs.tailscale-audience != ''
+      uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+      with:
+        oauth-client-id: ${{ inputs.tailscale-client-id }}
+        audience: ${{ inputs.tailscale-audience }}
+        tags: ${{ inputs.tailscale-tags }}
+
+    - name: Join the tailnet (OAuth client)
+      if: inputs.tailscale-audience == ''
+      uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+      with:
+        oauth-client-id: ${{ inputs.tailscale-client-id }}
+        oauth-secret: ${{ inputs.tailscale-oauth-secret }}
+        tags: ${{ inputs.tailscale-tags }}
+
+    - name: Check the LLM proxy
+      shell: bash
+      env:
+        PROXY_URL: ${{ inputs.proxy-base-url }}
+        PROXY_KEY: ${{ inputs.proxy-api-key }}
+      run: |
+        echo "::add-mask::$PROXY_KEY"
+        base="${PROXY_URL%/}"
+        body="$(mktemp)"
+        code=000
+        # New tailnet peers become reachable after a short delay, so retry for about a minute.
+        for attempt in $(seq 1 12); do
+          # The key goes through a curl config on stdin, so it is never in argv or the log.
+          code="$(curl -q -sS -o "$body" -w '%{http_code}' --max-time 10 -K - <<EOF || true
+        url = "$base/v1/models"
+        header = "Authorization: Bearer $PROXY_KEY"
+        header = "x-api-key: $PROXY_KEY"
+        header = "anthropic-version: 2023-06-01"
+        EOF
+          )"
+          [[ "$code" == "200" ]] && break
+          echo "Proxy check attempt $attempt: HTTP $code"
+          sleep 5
+        done
+        if [[ "$code" != "200" ]]; then
+          echo "::error title=LLM proxy unreachable::GET $base/v1/models returned HTTP $code. Check that the runner joined the tailnet as tag:gha-agent, that the ACL lets it reach the proxy, and that AGENT_PROXY_API_KEY is valid."
+          exit 1
+        fi
+        for model in claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5; do
+          if ! jq -e --arg m "$model" 'any(.data[]?; .id == $m)' "$body" >/dev/null; then
+            echo "::warning::The proxy does not list $model."
+          fi
+        done
+        rm -f "$body"
+        echo "LLM proxy reachable at $base"
+
+    - name: Write Claude Code managed settings
+      shell: bash
+      run: |
+        # Only these models can be selected, by flag, setting, alias or subagent.
+        sudo mkdir -p /etc/claude-code
+        sudo tee /etc/claude-code/managed-settings.json >/dev/null <<'EOF'
+        {
+          "availableModels": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+          "availableModelsMatch": "exact",
+          "enforceAvailableModels": true,
+          "attribution": { "commit": "", "pr": "", "sessionUrl": false },
+          "env": {
+            "DISABLE_AUTOUPDATER": "1",
+            "DISABLE_TELEMETRY": "1",
+            "DISABLE_ERROR_REPORTING": "1"
+          }
+        }
+        EOF
+        jq . /etc/claude-code/managed-settings.json >/dev/null
+
+    - name: Export the Claude Code environment
+      id: paths
+      shell: bash
+      env:
+        PROXY_URL: ${{ inputs.proxy-base-url }}
+      run: | # zizmor: ignore[github-env] -- fixed names; the URL comes from a repo variable
+        root="$(cd "$GITHUB_ACTION_PATH/../../.." && pwd)"
+        {
+          echo "ANTHROPIC_BASE_URL=${PROXY_URL%/}"
+          echo "ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-5"
+          echo "ANTHROPIC_DEFAULT_SONNET_MODEL=claude-sonnet-5-5"
+          echo "ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-5-5"
+          echo "DISABLE_AUTOUPDATER=1"
+          echo "AGENT_WORKFLOWS_DIR=$root"
+        } >>"$GITHUB_ENV"
+        echo "$root/scripts" >>"$GITHUB_PATH"
+        {
+          echo "prompt-file=$root/prompts/unattended.md"
+          echo "scripts-dir=$root/scripts"
+        } >>"$GITHUB_OUTPUT"
+
+    - name: Check out the repository
+      if: inputs.checkout == 'true'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        token: ${{ steps.token.outputs.token }}
+        ref: ${{ inputs.ref }}
+        fetch-depth: ${{ inputs.fetch-depth }}
+        # The agent pushes with this token, so pushes trigger CI.
+        persist-credentials: true
+
+    - name: Set the repository git identity
+      if: inputs.checkout == 'true'
+      shell: bash
+      env:
+        NAME: ${{ steps.identity.outputs.bot-name }}
+        EMAIL: ${{ steps.identity.outputs.bot-email }}
+      run: |
+        git config user.name "$NAME"
+        git config user.email "$EMAIL"
+
+    - name: Set up Bun
+      id: setup-bun
+      if: inputs.checkout == 'true' && inputs.setup-command != 'none' && inputs.setup-command != ''
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version-file: package.json
+
+    - name: Install dependencies
+      id: bun
+      if: steps.setup-bun.outcome == 'success'
+      shell: bash
+      env:
+        SETUP_COMMAND: ${{ inputs.setup-command }}
+        BUN_PATH: ${{ steps.setup-bun.outputs.bun-path }}
+      run: |
+        bash -euo pipefail -c "$SETUP_COMMAND"
+        echo "bun-path=$BUN_PATH" >>"$GITHUB_OUTPUT"

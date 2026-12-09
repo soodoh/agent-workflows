@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Smoke checks for an agent runner, run from the consumer repo's checkout after
+# agent-setup. Results go to the step summary; any failure fails the step.
+#
+# Environment:
+#   ANTHROPIC_API_KEY   proxy key (ANTHROPIC_BASE_URL comes from agent-setup)
+#   MODEL_SKILL         a model-invocable project skill, e.g. codebase-design
+#   MANUAL_SKILL        a disable-model-invocation skill, e.g. wait-what
+#   MARKER              text from MANUAL_SKILL's body that shows it loaded
+set -uo pipefail
+# shellcheck source=lib/common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+
+require_env ANTHROPIC_API_KEY ANTHROPIC_BASE_URL MODEL_SKILL MANUAL_SKILL MARKER
+failed=0
+pass() { summary "- PASS: $*"; log "PASS: $*"; }
+fail() { summary "- FAIL: $*"; printf '::error::%s\n' "$*" >&2; failed=1; }
+
+summary "## Agent smoke test"
+summary ""
+summary "Claude Code $(claude --version 2>/dev/null | head -n 1), proxy $ANTHROPIC_BASE_URL"
+summary ""
+
+# 1. The project skills directory resolves. openstudy symlinks the whole
+#    .claude/skills directory; the other repos symlink each skill folder.
+if [[ -f ".claude/skills/$MODEL_SKILL/SKILL.md" && -f ".claude/skills/$MANUAL_SKILL/SKILL.md" ]]; then
+  how="per-skill links or real folders"
+  [[ -L .claude/skills ]] && how="the directory is a symlink to $(readlink .claude/skills)"
+  pass ".claude/skills resolves ($how)"
+else
+  fail ".claude/skills/$MODEL_SKILL or .claude/skills/$MANUAL_SKILL is missing; check the .agents/skills symlinks"
+fi
+if grep -q '^disable-model-invocation: true' ".claude/skills/$MANUAL_SKILL/SKILL.md" 2>/dev/null; then
+  pass "$MANUAL_SKILL has disable-model-invocation: true"
+else
+  fail "$MANUAL_SKILL is not marked disable-model-invocation, so it doesn't test slash-only skills"
+fi
+
+# 2. A plain reply through the proxy.
+reply="$(claude -p "Reply with exactly OK and nothing else." --model claude-haiku-5-5 --max-turns 1 2>&1 | head -c 300)"
+if [[ "$reply" == *OK* ]]; then pass "claude -p replied OK"; else fail "claude -p replied: $reply"; fi
+
+# 3. The model lock replaces a model outside the list. Claude Code prints
+#    'Model "<id>" is restricted by your organization's settings. Using <id> instead.'
+blocked="$(claude -p "Reply with OK." --model claude-sonnet-5 --max-turns 1 2>&1 | head -c 400)"
+if grep -qi 'restricted' <<<"$blocked"; then
+  pass "a model outside availableModels was replaced: $(head -n 1 <<<"$blocked")"
+else
+  fail "a model outside availableModels was not restricted; the managed settings are not enforced. Output: $blocked"
+fi
+
+# 4. The model-invocable skill is listed for the session.
+stream="$(mktemp)"
+claude -p "List the names of the skills you can invoke with the Skill tool, one per line, and nothing else." \
+  --model claude-haiku-5-5 --max-turns 1 --output-format stream-json --verbose >"$stream" 2>&1
+if jq -e --arg s "$MODEL_SKILL" 'select(.type == "system" and .subtype == "init") | .skills | index($s)' "$stream" >/dev/null 2>&1; then
+  pass "$MODEL_SKILL is in the session's skill list"
+else
+  fail "$MODEL_SKILL is not in the session's skill list"
+fi
+answer="$(jq -r 'select(.type == "result") | .result // ""' "$stream" 2>/dev/null)"
+if grep -qF "$MODEL_SKILL" <<<"$answer"; then
+  pass "the model sees $MODEL_SKILL"
+else
+  fail "the model did not list $MODEL_SKILL"
+fi
+
+# 5. The slash-only skill runs when invoked as a slash command. The session
+#    transcript records the expanded skill body.
+stream2="$(mktemp)"
+claude -p "/$MANUAL_SKILL" --model claude-haiku-5-5 --max-turns 1 \
+  --output-format stream-json --verbose >"$stream2" 2>&1
+session="$(jq -r 'select(.type == "system" and .subtype == "init") | .session_id' "$stream2" 2>/dev/null | head -n 1)"
+transcript="$(find "$HOME/.claude/projects" -name "$session.jsonl" 2>/dev/null | head -n 1)"
+if [[ -n "$session" && -n "$transcript" ]] &&
+  grep -qF "<command-name>/$MANUAL_SKILL</command-name>" "$transcript" &&
+  grep -qF "$MARKER" "$transcript"; then
+  pass "/$MANUAL_SKILL loaded its skill body when invoked by slash command"
+else
+  fail "/$MANUAL_SKILL did not load (session ${session:-none}, transcript ${transcript:-missing})"
+fi
+
+rm -f "$stream" "$stream2"
+exit "$failed"

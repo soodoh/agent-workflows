@@ -1,0 +1,18 @@
+name: Agent tools
+description: Put the agent-workflows scripts on PATH. Needs no secrets, so gate jobs can use it.
+
+outputs:
+  scripts-dir:
+    description: Absolute path of the scripts directory.
+    value: ${{ steps.tools.outputs.scripts-dir }}
+
+runs:
+  using: composite
+  steps:
+    - id: tools
+      shell: bash
+      run: | # zizmor: ignore[github-env] -- writes only this repo's own paths
+        dir="$(cd "$GITHUB_ACTION_PATH/../../../scripts" && pwd)"
+        echo "$dir" >>"$GITHUB_PATH"
+        echo "AGENT_WORKFLOWS_DIR=$(dirname "$dir")" >>"$GITHUB_ENV"
+        echo "scripts-dir=$dir" >>"$GITHUB_OUTPUT"

@@ -1,0 +1,60 @@
+name: ci-failure
+
+# CI failed on an agent/* branch: dispatch fix, at most twice per PR (counted
+# by marker comments), then hand the PR to the owner.
+
+on:
+  workflow_call:
+    inputs:
+      max-attempts:
+        description: CI fix dispatches per PR before escalating.
+        type: number
+        default: 2
+    secrets:
+      AGENT_APP_PRIVATE_KEY:
+        required: false
+
+permissions: {}
+
+jobs:
+  ci-failure:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      startsWith(github.event.workflow_run.head_branch, 'agent/') &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: agents
+      deployment: false
+    permissions: {}
+    steps:
+      - uses: soodoh/agent-workflows/.github/actions/tools@main
+      - name: Check the run's actor
+        env:
+          RUN_ACTOR: ${{ github.event.workflow_run.actor.login }}
+        run: |
+          out="$(gate.sh actor "$RUN_ACTOR")"
+          grep -qx 'ok=true' <<<"$out" || exit 1
+      - name: Mint the Agent App token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+          permission-actions: write
+      - name: Dispatch fix or escalate
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          MAX_ATTEMPTS: ${{ inputs.max-attempts }}
+        run: ci-failure.sh

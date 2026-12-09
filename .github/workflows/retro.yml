@@ -1,0 +1,106 @@
+name: retro
+
+# Weekly: collect the last 7 days of agent activity, run /retro unattended,
+# and file the improvements as issues instead of presenting them.
+
+on:
+  workflow_call:
+    inputs:
+      days:
+        description: Days of activity to collect.
+        type: number
+        default: 7
+      automation-repo:
+        description: Repo (owner/name) that receives problems with the automation itself.
+        type: string
+        default: soodoh/agent-workflows
+    secrets:
+      AGENT_APP_PRIVATE_KEY:
+        required: false
+      AGENT_PROXY_API_KEY:
+        required: false
+      TS_OAUTH_SECRET:
+        required: false
+
+permissions: {}
+
+jobs:
+  retro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: agents
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check the automation repo
+        env:
+          AUTOMATION_REPO: ${{ inputs.automation-repo }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          [[ "$AUTOMATION_REPO" == "$OWNER"/* && "$AUTOMATION_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] ||
+            { echo "::error::automation-repo must be a repo owned by $OWNER"; exit 1; }
+          echo "AUTOMATION_REPO_NAME=${AUTOMATION_REPO#*/}" >>"$GITHUB_ENV"
+
+      - name: Set up the agent
+        id: setup
+        uses: soodoh/agent-workflows/.github/actions/agent-setup@main
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          # The token also covers the automation repo, to file issues there.
+          repositories: ${{ env.AUTOMATION_REPO_NAME }}
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: read
+          permission-actions: read
+          tailscale-client-id: ${{ vars.TS_OAUTH_CLIENT_ID }}
+          tailscale-audience: ${{ vars.TS_AUDIENCE }}
+          tailscale-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          proxy-base-url: ${{ vars.AGENT_PROXY_BASE_URL }}
+          proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
+          setup-command: none
+
+      - name: Collect the week's activity
+        env:
+          GH_TOKEN: ${{ steps.setup.outputs.token }}
+          REPO: ${{ github.repository }}
+          DAYS: ${{ inputs.days }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/retro"
+          WORKFLOW="$(basename "${GITHUB_WORKFLOW_REF%%@*}")" OUT="$RUNNER_TEMP/retro/activity.md" collect-retro.sh
+          echo "RETRO_FILE=$RUNNER_TEMP/retro/activity.md" >>"$GITHUB_ENV"
+
+      - name: Retro
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
+        with:
+          github_token: ${{ steps.setup.outputs.token }}
+          bot_id: ${{ steps.setup.outputs.bot-id }}
+          bot_name: ${{ steps.setup.outputs.bot-name }}
+          allowed_bots: soodoh-agent
+          classify_inline_comments: "false"
+          prompt: |
+            /retro Review the agent runs in ${{ github.repository }} from the last ${{ inputs.days }} days.
+
+            This run is unattended, and there are no local session logs. Your primary sources are:
+            - ${{ env.RETRO_FILE }}: run notes, merged agent PRs, agent review comments, escalations and failed workflow runs, gathered from GitHub.
+            - The linked issues, PRs and runs, which you can read with `gh` (`gh run view <id> --log-failed` for failures).
+            - This repository's steering files (AGENTS.md, CLAUDE.md, CODING_STANDARDS.md, docs/agents/, .claude/).
+
+            Instead of presenting the candidates to a user (step 4), file each worthwhile one as an issue, most severe first, at most 5:
+            - Improvements to this repository (steering files, checks, docs): file in ${{ github.repository }} with the labels `retro` and `needs-triage`.
+            - Problems with the agent automation itself (workflows, prompts, guards, setup, the proxy): file in ${{ inputs.automation-repo }} with the labels `retro` and `needs-triage`, and name ${{ github.repository }} in the body.
+            - Before filing, search open issues labelled `retro` in that repo and comment on a matching one instead of filing a duplicate.
+            - Each issue states the evidence (links), the proposed change, and why it helps future runs.
+            Don't edit files, commit or push. If nothing is worth filing, say so in the step summary and stop.
+          claude_args: >-
+            --model claude-opus-5-5
+            --effort high
+            --permission-mode bypassPermissions
+            --append-system-prompt-file ${{ steps.setup.outputs.prompt-file }}
+            --add-dir ${{ runner.temp }}/retro
+            --disallowedTools "Bash(git push:*)" "Bash(git commit:*)"

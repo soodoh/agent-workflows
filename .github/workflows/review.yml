@@ -1,0 +1,157 @@
+name: review
+
+# Review an agent or Renovate PR from its diff only, post the findings, and set
+# the required agent-review check run on the head commit. Runs on
+# pull_request_target so it can use the agents environment; it never installs
+# or runs the PR's code.
+
+on:
+  workflow_call:
+    inputs:
+      number:
+        description: PR number.
+        type: string
+        required: true
+      max-rounds:
+        description: Review rounds that may request changes before the PR goes to the owner.
+        type: number
+        default: 2
+    secrets:
+      AGENT_APP_PRIVATE_KEY:
+        required: false
+      AGENT_PROXY_API_KEY:
+        required: false
+      TS_OAUTH_SECRET:
+        required: false
+
+permissions: {}
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      ok: ${{ steps.gate.outputs.ok }}
+      kind: ${{ steps.gate.outputs.kind }}
+      head_sha: ${{ steps.gate.outputs.head_sha }}
+      base_ref: ${{ steps.gate.outputs.base_ref }}
+      number: ${{ steps.gate.outputs.number }}
+    steps:
+      - uses: soodoh/agent-workflows/.github/actions/tools@main
+      - name: Check guards
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ inputs.number }}
+        run: gate.sh pr-review "$REPO" "$NUMBER"
+
+  review:
+    needs: gate
+    if: needs.gate.outputs.ok == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: agents
+      deployment: false
+    # A newer push makes the running review stale.
+    concurrency:
+      group: agent-review-${{ github.repository }}-${{ needs.gate.outputs.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Set up the agent
+        id: setup
+        uses: soodoh/agent-workflows/.github/actions/agent-setup@main
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          # The session only reads; the publish step below gets its own token.
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: read
+          tailscale-client-id: ${{ vars.TS_OAUTH_CLIENT_ID }}
+          tailscale-audience: ${{ vars.TS_AUDIENCE }}
+          tailscale-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          proxy-base-url: ${{ vars.AGENT_PROXY_BASE_URL }}
+          proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
+          ref: ${{ needs.gate.outputs.head_sha }}
+          # Never install or run the PR's code.
+          setup-command: none
+
+      - name: Review
+        id: claude
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
+        with:
+          github_token: ${{ steps.setup.outputs.token }}
+          bot_id: ${{ steps.setup.outputs.bot-id }}
+          bot_name: ${{ steps.setup.outputs.bot-name }}
+          allowed_bots: soodoh-agent,renovate
+          classify_inline_comments: "false"
+          prompt: |
+            /code-review origin/${{ needs.gate.outputs.base_ref }}
+
+            You are reviewing PR #${{ needs.gate.outputs.number }} at commit ${{ needs.gate.outputs.head_sha }}, checked out from its head. Review the diff only: don't install dependencies, build, or run tests or any code from the PR. Read the PR with `gh pr view ${{ needs.gate.outputs.number }}`. If no spec or issue is linked, skip the Spec axis and say so.
+            ${{ needs.gate.outputs.kind == 'renovate' && 'This is a Renovate dependency update. Read the PR body''s release notes and the lockfile diff. Verdict "pass" only for non-major updates with no breaking-change notes and nothing suspicious (new install scripts, unexpected files, changed registries). Verdict "human" for major updates, breaking-change notes, or anything you are unsure about. Never use "changes" for a Renovate PR.' || '' }}
+
+            Don't post comments or reviews yourself; the workflow publishes your result. End with structured output:
+            - verdict: "pass" when nothing blocks merging; "changes" when an agent should fix specific findings; "human" when the owner must decide (design questions, risky or out-of-scope changes).
+            - summary: one or two plain sentences for the check run.
+            - body: the full findings in markdown, with Standards and Spec sections, each finding naming the file and what to change.
+          claude_args: >-
+            --model claude-opus-5-5
+            --effort high
+            --permission-mode bypassPermissions
+            --append-system-prompt-file ${{ steps.setup.outputs.prompt-file }}
+            --disallowedTools Edit Write NotebookEdit
+            "Bash(bun:*)" "Bash(bunx:*)" "Bash(npm:*)" "Bash(npx:*)" "Bash(pnpm:*)" "Bash(yarn:*)"
+            "Bash(node:*)" "Bash(deno:*)" "Bash(turbo:*)" "Bash(tsc:*)" "Bash(biome:*)" "Bash(vitest:*)"
+            "Bash(jest:*)" "Bash(playwright:*)" "Bash(lefthook:*)" "Bash(make:*)" "Bash(docker:*)"
+            "Bash(sh:*)" "Bash(bash:*)" "Bash(zsh:*)" "Bash(python:*)" "Bash(python3:*)"
+            "Bash(./*)" "Bash(git push:*)" "Bash(git commit:*)" "Bash(git config:*)" "Bash(git -c:*)"
+            "Bash(gh pr review:*)" "Bash(gh pr merge:*)" "Bash(gh pr comment:*)" "Bash(gh issue comment:*)"
+            --json-schema '{"type":"object","additionalProperties":false,"required":["verdict","summary","body"],"properties":{"verdict":{"type":"string","enum":["pass","changes","human"]},"summary":{"type":"string","maxLength":600},"body":{"type":"string"}}}'
+
+      - name: Mint the publish token
+        id: publish-token
+        if: always() && steps.setup.outcome == 'success'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+          permission-issues: write
+          permission-checks: write
+          permission-actions: write
+
+      - name: Publish the review
+        if: always() && steps.publish-token.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ steps.publish-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.gate.outputs.number }}
+          HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
+          KIND: ${{ needs.gate.outputs.kind }}
+          MAX_ROUNDS: ${{ inputs.max-rounds }}
+          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+        run: |
+          VERDICT=error
+          SUMMARY="The review session did not finish ($CLAUDE_OUTCOME). Re-run the review job or push a new commit."
+          BODY_FILE="$RUNNER_TEMP/review-body.md"
+          : >"$BODY_FILE"
+          if [[ "$CLAUDE_OUTCOME" == "success" ]] && jq -e '.verdict' <<<"$RESULT" >/dev/null 2>&1; then
+            VERDICT="$(jq -r '.verdict' <<<"$RESULT")"
+            SUMMARY="$(jq -r '.summary' <<<"$RESULT")"
+            jq -r '.body' <<<"$RESULT" >"$BODY_FILE"
+          fi
+          export VERDICT SUMMARY BODY_FILE
+          review-result.sh

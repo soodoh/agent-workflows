@@ -1,0 +1,4 @@
+source-path=SCRIPTDIR
+external-sources=true
+# Scripts take their inputs as upper-case environment variables (REPO, NUMBER, ...).
+disable=SC2153

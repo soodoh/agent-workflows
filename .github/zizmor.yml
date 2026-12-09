@@ -1,0 +1,17 @@
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        # The reusable workflows and composite actions in this repo track main on
+        # purpose, so a fix here reaches every consumer at once.
+        "soodoh/*": ref-pin
+        "*": hash-pin
+  # The caller template uses these triggers by design. Its jobs pass a
+  # deterministic guard before any step that holds secrets, and the review job
+  # never installs or runs PR code. See README.md, "Guard rules".
+  dangerous-triggers:
+    ignore:
+      - agents.yml
+  secrets-inherit:
+    ignore:
+      - agents.yml

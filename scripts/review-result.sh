@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Publish a review verdict: a PR comment, the agent-review check run on the
+# head SHA, then the follow-up (dispatch fix, or hand the PR to the owner).
+#
+# Environment:
+#   REPO, PR, HEAD_SHA   the pull request and the commit that was reviewed
+#   KIND                 agent | renovate (who wrote the PR)
+#   VERDICT              pass | changes | human | error
+#   SUMMARY              one or two sentences for the check run
+#   BODY_FILE            markdown findings to post as the PR comment (optional)
+#   MAX_ROUNDS           change-request rounds before escalating (default 2)
+#   GH_TOKEN             Agent App token: pull_requests, issues, checks and actions write
+set -euo pipefail
+# shellcheck source=lib/common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+
+require_env REPO PR HEAD_SHA KIND VERDICT
+MAX_ROUNDS="${MAX_ROUNDS:-2}"
+SUMMARY="${SUMMARY:-}"
+
+case "$VERDICT" in
+  pass) conclusion=success title="Approved by agent review" ;;
+  changes) conclusion=failure title="Changes requested by agent review" ;;
+  human) conclusion=failure title="Needs a human decision" ;;
+  # cancelled blocks the merge like failure but isn't counted as a review round.
+  error) conclusion=cancelled title="Agent review did not finish" ;;
+  *) die "unknown verdict: $VERDICT" ;;
+esac
+[[ -n "$SUMMARY" ]] || SUMMARY="$title."
+
+# Count earlier rounds before this run adds its own check run.
+prior="$(review_failures "$REPO" "$PR")"
+
+if [[ -n "${BODY_FILE:-}" && -s "$BODY_FILE" ]]; then
+  {
+    printf '## Agent review: %s\n\n' "$title"
+    printf 'Reviewed commit %s.\n\n' "$HEAD_SHA"
+    cat "$BODY_FILE"
+  } >"$RUNNER_TEMP/review-comment.md"
+  gh pr comment "$PR" -R "$REPO" --body-file "$RUNNER_TEMP/review-comment.md" >/dev/null
+fi
+
+jq -n --arg sha "$HEAD_SHA" --arg c "$conclusion" --arg t "$title" --arg s "$SUMMARY" \
+  '{name: "agent-review", head_sha: $sha, status: "completed", conclusion: $c,
+    output: {title: $t, summary: $s}}' |
+  gh api -X POST "repos/$REPO/check-runs" --input - --jq '.html_url'
+
+summary "agent-review on $HEAD_SHA: $conclusion ($VERDICT). Earlier failed rounds: $prior."
+
+case "$VERDICT" in
+  pass) exit 0 ;;
+  error)
+    warn "review did not finish; re-run the review job or push a new commit"
+    exit 0
+    ;;
+  human)
+    escalate "$REPO" "$PR" "agent review needs a human decision on this PR: $SUMMARY"
+    ;;
+  changes)
+    if [[ "$KIND" != "agent" ]]; then
+      escalate "$REPO" "$PR" "agent review requested changes on this $KIND PR: $SUMMARY"
+    elif ((prior >= MAX_ROUNDS)); then
+      escalate "$REPO" "$PR" "agent review still requests changes after $prior fix rounds: $SUMMARY"
+    else
+      dispatch "$REPO" fix "$PR" review
+      summary "Dispatched fix (round $((prior + 1)) of $MAX_ROUNDS)."
+    fi
+    ;;
+esac

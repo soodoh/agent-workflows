@@ -1,0 +1,7 @@
+# actionlint 1.7.12 predates the concurrency `queue` key (queue: max), which
+# GitHub documents under jobs.<job_id>.concurrency. Drop this once actionlint
+# knows it.
+paths:
+  .github/workflows/**/*.{yml,yaml}:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'

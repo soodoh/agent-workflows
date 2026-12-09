@@ -1,0 +1,166 @@
+name: implement
+
+# Implement one ready-for-agent issue with /implement and open an auto-merging PR.
+
+on:
+  workflow_call:
+    inputs:
+      number:
+        description: Issue number.
+        type: string
+        required: true
+      reason:
+        description: Why this run started (owner-replied, unblocked, or empty).
+        type: string
+        default: ""
+      setup-command:
+        description: Dependency install command. Empty uses vars.AGENT_SETUP_COMMAND, then bun install --frozen-lockfile. "none" skips it.
+        type: string
+        default: ""
+    secrets:
+      AGENT_APP_PRIVATE_KEY:
+        required: false
+      AGENT_PROXY_API_KEY:
+        required: false
+      TS_OAUTH_SECRET:
+        required: false
+
+permissions: {}
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: read
+    outputs:
+      ok: ${{ steps.gate.outputs.ok }}
+      model: ${{ steps.gate.outputs.model }}
+      branch: ${{ steps.gate.outputs.branch }}
+      number: ${{ steps.gate.outputs.number }}
+    steps:
+      - uses: soodoh/agent-workflows/.github/actions/tools@main
+      - name: Check guards
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ inputs.number }}
+        run: gate.sh issue implement "$REPO" "$NUMBER"
+      - name: Claim the issue
+        if: steps.gate.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ steps.gate.outputs.number }}
+        run: gh issue edit "$NUMBER" -R "$REPO" --add-label agent-working
+
+  implement:
+    needs: gate
+    if: needs.gate.outputs.ok == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    environment:
+      name: agents
+      deployment: false
+    # One work job (implement or fix) per repo at a time; queue the rest.
+    concurrency:
+      group: agent-work-${{ github.repository }}
+      queue: max
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Set up the agent
+        id: setup
+        uses: soodoh/agent-workflows/.github/actions/agent-setup@main
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+          permission-workflows: write
+          permission-actions: write
+          tailscale-client-id: ${{ vars.TS_OAUTH_CLIENT_ID }}
+          tailscale-audience: ${{ vars.TS_AUDIENCE }}
+          tailscale-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          proxy-base-url: ${{ vars.AGENT_PROXY_BASE_URL }}
+          proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
+          setup-command: ${{ inputs.setup-command || vars.AGENT_SETUP_COMMAND || 'bun install --frozen-lockfile' }}
+
+      - name: Create the work branch
+        env:
+          BRANCH: ${{ needs.gate.outputs.branch }}
+        run: git switch -c "$BRANCH"
+
+      - name: Implement
+        id: claude
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
+        with:
+          github_token: ${{ steps.setup.outputs.token }}
+          bot_id: ${{ steps.setup.outputs.bot-id }}
+          bot_name: ${{ steps.setup.outputs.bot-name }}
+          allowed_bots: soodoh-agent
+          classify_inline_comments: "false"
+          path_to_bun_executable: ${{ steps.setup.outputs.bun-path }}
+          prompt: |
+            /implement #${{ needs.gate.outputs.number }}
+
+            You are on the branch `${{ needs.gate.outputs.branch }}`, created from main. Work only on this branch.
+            ${{ inputs.reason == 'owner-replied' && 'The owner replied to your earlier question on the issue. Read the latest comments and your handoff note, then continue from there.' || '' }}
+
+            When the work is committed and reviewed:
+            1. Push the branch: `git push -u origin HEAD`.
+            2. Open a PR against main with `gh pr create`. Use a Conventional Commit title and put `Closes #${{ needs.gate.outputs.number }}` in the body.
+            3. Turn on auto-merge: `gh pr merge --auto --squash`.
+            4. Don't close the issue yourself; the PR closes it when it merges.
+            5. Post your run notes on issue #${{ needs.gate.outputs.number }}.
+          claude_args: >-
+            --model ${{ needs.gate.outputs.model }}
+            --effort high
+            --permission-mode bypassPermissions
+            --append-system-prompt-file ${{ steps.setup.outputs.prompt-file }}
+
+      - name: Check the PR and auto-merge
+        if: always() && steps.setup.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ steps.setup.outputs.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ needs.gate.outputs.number }}
+          BRANCH: ${{ needs.gate.outputs.branch }}
+          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          pr="$(gh pr list -R "$REPO" --state open --head "$BRANCH" --json number --jq '.[0].number // empty')"
+          if [[ -n "$pr" ]]; then
+            gh pr merge "$pr" -R "$REPO" --auto --squash || echo "::warning::Could not enable auto-merge on #$pr. Is auto-merge allowed in the repo settings?"
+            echo "Opened PR #$pr for issue #$NUMBER." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          labels="$(gh issue view "$NUMBER" -R "$REPO" --json labels --jq '.labels[].name')"
+          if grep -qx agent-waiting <<<"$labels"; then
+            echo "Issue #$NUMBER is waiting on the owner." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh issue comment "$NUMBER" -R "$REPO" --body "@soodoh the implement run ended ($CLAUDE_OUTCOME) without a PR for \`$BRANCH\`: $RUN_URL" >/dev/null
+          echo "::warning::No PR was opened for #$NUMBER."
+
+  release:
+    needs: [gate, implement]
+    if: always() && needs.gate.outputs.ok == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Remove agent-working
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ needs.gate.outputs.number }}
+        run: gh issue edit "$NUMBER" -R "$REPO" --remove-label agent-working

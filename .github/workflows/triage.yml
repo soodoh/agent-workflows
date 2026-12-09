@@ -1,0 +1,115 @@
+name: triage
+
+# Triage one issue with /triage, unattended.
+
+on:
+  workflow_call:
+    inputs:
+      number:
+        description: Issue number.
+        type: string
+        required: true
+      reason:
+        description: Why this run started (owner-replied or empty).
+        type: string
+        default: ""
+      setup-command:
+        description: Dependency install command. Empty uses vars.AGENT_SETUP_COMMAND, then bun install --frozen-lockfile. "none" skips it.
+        type: string
+        default: ""
+    secrets:
+      AGENT_APP_PRIVATE_KEY:
+        required: false
+      AGENT_PROXY_API_KEY:
+        required: false
+      TS_OAUTH_SECRET:
+        required: false
+
+permissions: {}
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: read
+      pull-requests: read
+    outputs:
+      ok: ${{ steps.gate.outputs.ok }}
+      model: ${{ steps.gate.outputs.model }}
+      number: ${{ steps.gate.outputs.number }}
+      author_trusted: ${{ steps.gate.outputs.author_trusted }}
+    steps:
+      - uses: soodoh/agent-workflows/.github/actions/tools@main
+      - name: Check guards
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ inputs.number }}
+        run: gate.sh issue triage "$REPO" "$NUMBER"
+
+  triage:
+    needs: gate
+    if: needs.gate.outputs.ok == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: agents
+      deployment: false
+    # No agent-working claim here: triage may apply ready-for-agent, and the
+    # implement run it starts must not find the issue claimed.
+    concurrency:
+      group: agent-triage-${{ github.repository }}-${{ needs.gate.outputs.number }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Set up the agent
+        id: setup
+        uses: soodoh/agent-workflows/.github/actions/agent-setup@main
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: read
+          tailscale-client-id: ${{ vars.TS_OAUTH_CLIENT_ID }}
+          tailscale-audience: ${{ vars.TS_AUDIENCE }}
+          tailscale-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          proxy-base-url: ${{ vars.AGENT_PROXY_BASE_URL }}
+          proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
+          setup-command: ${{ inputs.setup-command || vars.AGENT_SETUP_COMMAND || 'bun install --frozen-lockfile' }}
+
+      - name: Triage
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
+        with:
+          github_token: ${{ steps.setup.outputs.token }}
+          bot_id: ${{ steps.setup.outputs.bot-id }}
+          bot_name: ${{ steps.setup.outputs.bot-name }}
+          allowed_bots: soodoh-agent
+          classify_inline_comments: "false"
+          path_to_bun_executable: ${{ steps.setup.outputs.bun-path }}
+          prompt: |
+            /triage Triage issue #${{ needs.gate.outputs.number }}.
+
+            This run is unattended. Adapt the skill like this:
+            - Triage only issue #${{ needs.gate.outputs.number }}; skip the overview of other issues.
+            - Where the skill says to recommend and wait for direction, decide and apply the outcome yourself.
+            - ${{ needs.gate.outputs.author_trusted == 'true' && 'The author is the owner or the Agent App, so `ready-for-agent` is allowed.' || 'The author is not the owner or the Agent App. Never apply `ready-for-agent`; use `ready-for-human` or `needs-info`, and say in your comment what an agent brief would need.' }}
+            - Apply `ready-for-agent` only when you reproduced the bug (for a bug) or the request is clear and complete (for an enhancement). Post the agent brief with it. Add `model:opus` as well when the work is complex: cross-cutting, architectural, or touching many modules.
+            - Otherwise apply `needs-info` (triage notes with specific questions for the reporter) or `ready-for-human` (with the reason).
+            - Don't close issues or apply `wontfix`; recommend it in your comment and apply `ready-for-human`.
+            - Don't commit, push, or edit files. Put proposed glossary or ADR changes in your comment.
+            - If you need the owner's input before you can decide, follow the unattended rules for asking.
+            - Remove `needs-triage` when you apply another state label.
+            ${{ inputs.reason == 'owner-replied' && '- The owner replied to your earlier question. Read the latest comments and your handoff note, then continue.' || '' }}
+          claude_args: >-
+            --model ${{ needs.gate.outputs.model }}
+            --effort high
+            --permission-mode bypassPermissions
+            --append-system-prompt-file ${{ steps.setup.outputs.prompt-file }}
+            --disallowedTools "Bash(git push:*)" "Bash(git commit:*)" "Bash(gh issue close:*)" "Bash(gh pr merge:*)"

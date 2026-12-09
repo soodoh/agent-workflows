@@ -1,0 +1,195 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2034 # constants are used by the scripts that source this file
+# Shared helpers for the agent workflow scripts. Source this file; don't run it.
+#
+# Identity defaults can be overridden through the environment, which keeps the
+# scripts testable against other repos and accounts.
+
+AGENT_OWNER="${AGENT_OWNER:-soodoh}"
+AGENT_BOT="${AGENT_BOT:-soodoh-agent[bot]}"
+RENOVATE_BOT="${RENOVATE_BOT:-renovate[bot]}"
+
+# Labels the automation reads or writes.
+LABEL_READY="ready-for-agent"
+LABEL_WORKING="agent-working"
+LABEL_WAITING="agent-waiting"
+LABEL_HUMAN="ready-for-human"
+LABEL_TRIAGE="needs-triage"
+LABEL_OPUS="model:opus"
+LABEL_MAP="wayfinder:map"
+
+# Model IDs. These are the only models the managed settings allow.
+MODEL_OPUS="claude-opus-5-5"
+MODEL_SONNET="claude-sonnet-5-5"
+
+log() { printf '%s\n' "$*" >&2; }
+die() { printf '::error::%s\n' "$*" >&2; exit 1; }
+notice() { printf '::notice::%s\n' "$*" >&2; }
+warn() { printf '::warning::%s\n' "$*" >&2; }
+
+# out KEY VALUE: write a step output, or print it when run outside Actions.
+out() {
+  local key="$1" value="$2"
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    if [[ "$value" == *$'\n'* ]]; then
+      local delim="EOF_$RANDOM$RANDOM"
+      printf '%s<<%s\n%s\n%s\n' "$key" "$delim" "$value" "$delim" >>"$GITHUB_OUTPUT"
+    else
+      printf '%s=%s\n' "$key" "$value" >>"$GITHUB_OUTPUT"
+    fi
+  fi
+  printf '%s=%s\n' "$key" "$value"
+}
+
+# summary TEXT: append a line to the step summary when available.
+summary() {
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    printf '%s\n' "$*" >>"$GITHUB_STEP_SUMMARY"
+  fi
+}
+
+require_env() {
+  local name
+  for name in "$@"; do
+    [[ -n "${!name:-}" ]] || die "missing required environment variable: $name"
+  done
+}
+
+# lower TEXT (portable to bash 3.2, which lacks ${x,,})
+lower() { tr '[:upper:]' '[:lower:]' <<<"$1"; }
+
+# same_login A B: GitHub logins are case-insensitive.
+same_login() { [[ "$(lower "$1")" == "$(lower "$2")" ]]; }
+
+# is_owner LOGIN
+is_owner() { same_login "$1" "$AGENT_OWNER"; }
+
+# is_agent_bot LOGIN
+is_agent_bot() { same_login "$1" "$AGENT_BOT"; }
+
+# is_renovate LOGIN
+is_renovate() { same_login "$1" "$RENOVATE_BOT"; }
+
+# is_trusted LOGIN: the owner or the Agent App.
+is_trusted() { is_owner "$1" || is_agent_bot "$1"; }
+
+# is_spec BODY: specs from /to-spec carry both headings.
+is_spec() {
+  local body="$1"
+  grep -qE '^##[[:space:]]+Problem Statement[[:space:]]*$' <<<"$body" &&
+    grep -qE '^##[[:space:]]+User Stories[[:space:]]*$' <<<"$body"
+}
+
+# has_label LABELS_NEWLINE_LIST LABEL
+has_label() { grep -qxF -- "$2" <<<"$1"; }
+
+# slugify TEXT: lowercase, dash-separated, at most 40 characters.
+slugify() {
+  local s
+  s="$(tr '[:upper:]' '[:lower:]' <<<"$1" | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+  s="${s:0:40}"
+  s="${s%-}"
+  printf '%s' "${s:-work}"
+}
+
+# latest_labeler REPO NUMBER LABEL: login of whoever last added LABEL.
+latest_labeler() {
+  gh api --paginate "repos/$1/issues/$2/timeline?per_page=100" \
+    --jq ".[] | select(.event == \"labeled\" and .label.name == \"$3\") | .actor.login" |
+    tail -n 1
+}
+
+# open_blockers REPO NUMBER: number of open issues blocking this one.
+# issue_dependencies_summary.blocked_by counts open blockers only (checked
+# against closed blockers on soodoh/openfit); the list endpoint returns closed
+# ones too, so the list is filtered by state and the larger count wins.
+open_blockers() {
+  local repo="$1" number="$2" summary listed
+  summary="$(gh api "repos/$repo/issues/$number" --jq '.issue_dependencies_summary.blocked_by // 0')"
+  listed="$(gh api --paginate "repos/$repo/issues/$number/dependencies/blocked_by?per_page=100" \
+    --jq '.[] | select(.state == "open") | .number' | wc -l | tr -d ' ')"
+  if ((listed > summary)); then printf '%s' "$listed"; else printf '%s' "$summary"; fi
+}
+
+# open_agent_prs REPO NUMBER: open PR numbers on agent/<NUMBER>-* branches.
+open_agent_prs() {
+  gh pr list -R "$1" --state open --limit 200 --json number,headRefName \
+    --jq ".[] | select(.headRefName | startswith(\"agent/$2-\")) | .number"
+}
+
+# caller_workflow: file name of the consumer's caller workflow (e.g. agents.yml).
+# In a reusable workflow, GITHUB_WORKFLOW_REF names the caller's workflow.
+caller_workflow() {
+  if [[ -n "${AGENT_DISPATCH_WORKFLOW:-}" ]]; then
+    printf '%s' "$AGENT_DISPATCH_WORKFLOW"
+    return
+  fi
+  local ref="${GITHUB_WORKFLOW_REF:-}"
+  ref="${ref%%@*}"
+  [[ -n "$ref" ]] || die "cannot tell which workflow to dispatch; set AGENT_DISPATCH_WORKFLOW"
+  basename "$ref"
+}
+
+# dispatch REPO TASK NUMBER [REASON]: start the caller workflow on main.
+dispatch() {
+  local repo="$1" task="$2" number="$3" reason="${4:-}" wf
+  wf="$(caller_workflow)"
+  log "dispatching $wf task=$task number=$number reason=$reason"
+  gh workflow run "$wf" -R "$repo" --ref main \
+    -f task="$task" -f number="$number" -f reason="$reason"
+}
+
+# closing_issues REPO PR: issue numbers the PR closes.
+closing_issues() {
+  local owner="${1%%/*}" name="${1#*/}"
+  # shellcheck disable=SC2016 # GraphQL variables, not shell expansions
+  gh api graphql -F owner="$owner" -F name="$name" -F number="$2" -f query='
+    query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $number) {
+          closingIssuesReferences(first: 20) { nodes { number } }
+        }
+      }
+    }' --jq '.data.repository.pullRequest.closingIssuesReferences.nodes[].number'
+}
+
+# escalate REPO PR MESSAGE: hand a PR (and the issues it closes) to the owner.
+escalate() {
+  local repo="$1" pr="$2" message="$3" issue
+  gh pr edit "$pr" -R "$repo" --add-label "$LABEL_HUMAN" || warn "could not label PR #$pr"
+  if ! gh pr merge "$pr" -R "$repo" --disable-auto 2>/dev/null; then
+    log "auto-merge was not enabled on #$pr, or could not be disabled"
+  fi
+  while read -r issue; do
+    [[ -n "$issue" ]] || continue
+    gh issue edit "$issue" -R "$repo" --add-label "$LABEL_HUMAN" --remove-label "$LABEL_READY" ||
+      warn "could not label issue #$issue"
+  done < <(closing_issues "$repo" "$pr" || true)
+  gh pr comment "$pr" -R "$repo" --body "@$AGENT_OWNER $message" >/dev/null
+}
+
+# agent_app_slug: the Agent App's slug, from its bot login.
+agent_app_slug() { printf '%s' "${AGENT_BOT%\[bot\]}"; }
+
+# review_failures REPO PR: agent-review check runs that the Agent App
+# concluded as failure on any commit of the PR. Each one is a review round
+# that asked for changes.
+review_failures() {
+  local repo="$1" pr="$2" slug sha total=0 n
+  slug="$(agent_app_slug)"
+  while read -r sha; do
+    [[ -n "$sha" ]] || continue
+    n="$(gh api "repos/$repo/commits/$sha/check-runs?check_name=agent-review&filter=all&per_page=100" \
+      --jq "[.check_runs[] | select(.app.slug == \"$slug\" and .conclusion == \"failure\")] | length")"
+    total=$((total + n))
+  done < <(gh api --paginate "repos/$repo/pulls/$pr/commits?per_page=100" --jq '.[].sha')
+  printf '%s' "$total"
+}
+
+# ci_fix_attempts REPO PR: CI fix dispatches recorded on the PR as marker comments.
+CI_FIX_MARKER="<!-- agent:ci-fix -->"
+ci_fix_attempts() {
+  gh api --paginate "repos/$1/issues/$2/comments?per_page=100" \
+    --jq ".[] | select(.user.login == \"$AGENT_BOT\" and (.body | contains(\"$CI_FIX_MARKER\"))) | .id" |
+    wc -l | tr -d ' '
+}

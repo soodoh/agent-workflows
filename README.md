@@ -1,0 +1,163 @@
+# agent-workflows
+
+Reusable GitHub Actions workflows that run Claude Code agents on `soodoh/openfit`, `soodoh/openbudget` and `soodoh/openstudy`. Each consumer repo adds one file, [`templates/agents.yml`](templates/agents.yml), as `.github/workflows/agents.yml`. Everything else lives here.
+
+## How it works
+
+```
+issue labelled needs-triage ──> triage ──> ready-for-agent / needs-info / ready-for-human
+issue labelled ready-for-agent ─┬─> to-tickets (specs) ──> draft, agent-waiting ──> owner replies ──> sub-issues with blocking edges, ready-for-agent
+                                └─> implement (everything else) ──> agent/<n>-<slug> branch, PR, auto-merge
+PR by soodoh-agent or Renovate ──> review ──> agent-review check run (success | failure)
+                                              └─ failure ──> fix (2 rounds) ──> ready-for-human
+CI fails on an agent/* branch ──> ci-failure ──> fix (2 attempts) ──> ready-for-human
+issue closed / daily sweep ──> unblock ──> implement for issues with no open blockers
+owner comments on an agent-waiting thread ──> respond ──> re-runs the waiting stage
+weekly ──> retro ──> issues labelled retro + needs-triage
+manual ──> smoke
+```
+
+| Workflow | Trigger in the caller | Agent | What it does |
+| --- | --- | --- | --- |
+| `triage.yml` | `needs-triage` label, or dispatch `task=triage` | Opus, high | `/triage` on one issue, adapted for unattended use |
+| `implement.yml` | `ready-for-agent` label, or dispatch `task=implement` | Sonnet, high (Opus with `model:opus`) | `/implement`, push, PR with `Closes #N`, `gh pr merge --auto --squash` |
+| `to-tickets.yml` | `ready-for-agent` label on a spec, or dispatch | Opus, high | First pass posts the breakdown and waits; second pass publishes sub-issues |
+| `respond.yml` | owner comment on an `agent-waiting` issue or PR | none | Removes `agent-waiting` and dispatches the waiting stage |
+| `review.yml` | `pull_request_target` on PRs by `soodoh-agent[bot]` or `renovate[bot]` | Opus, high | `/code-review` of the diff only, PR comment, `agent-review` check run |
+| `fix.yml` | dispatch `task=fix` with `reason=review\|ci\|owner` | Sonnet, high (Opus with `model:opus`) | Push follow-up commits to the agent PR |
+| `ci-failure.yml` | `workflow_run` of CI, failed, on `agent/*` | none | Dispatches `fix` (max 2 per PR), then escalates |
+| `unblock.yml` | `issues: closed`, daily schedule, or dispatch `task=sweep` | none | Dispatches `implement` for unblocked issues (3 per close, 5 per sweep) |
+| `retro.yml` | weekly schedule, or dispatch `task=retro` | Opus, high | `/retro` on a week of run notes, files issues |
+| `smoke.yml` | dispatch `task=smoke` | Haiku | End-to-end setup check, results in the step summary |
+
+Follow-up stages start with `gh workflow run agents.yml --ref main` using an Agent App token. App-token events trigger workflows; `GITHUB_TOKEN` events don't, which is why the gate jobs use `GITHUB_TOKEN` for the `agent-working` claim (it must not start anything).
+
+### Building blocks
+
+- [`.github/actions/agent-setup`](.github/actions/agent-setup/action.yml): mints a scoped Agent App token, looks up the bot's user ID, joins the tailnet, checks the proxy, writes the managed settings, sets the git identity, checks the repo out with the App token (so pushes trigger CI) and runs the setup command.
+- [`.github/actions/tools`](.github/actions/tools/action.yml): puts [`scripts/`](scripts) on `PATH` for gate jobs, which have no secrets.
+- [`scripts/gate.sh`](scripts/gate.sh): the deterministic guards. Every agent job runs behind a gate job.
+- [`prompts/unattended.md`](prompts/unattended.md): rules appended to every agent's system prompt with `--append-system-prompt-file`.
+
+Reusable workflows call the composite actions as `soodoh/agent-workflows/.github/actions/<name>@main`, because a `./` path in a called workflow resolves against the caller's checkout. Both consumers and these internal references track `main`.
+
+## Setting up a consumer repo
+
+1. Install the `soodoh-agent` GitHub App on the repo (and on this repo, for retro issues).
+2. Run the bootstrap script (below).
+3. Add the secrets to the `agents` environment.
+4. Copy [`templates/agents.yml`](templates/agents.yml) to `.github/workflows/agents.yml`. Check the CI workflow name under `on.workflow_run.workflows`.
+5. Add `.github/CODEOWNERS` with `.github/ @soodoh`, so changes to workflows need the owner's review.
+6. Run the bootstrap again with `--ruleset` once the App ID is known, so `agent-review` becomes a required check.
+7. Run `gh workflow run agents.yml -f task=smoke` and read the step summary.
+
+### Variables, secrets and environment
+
+All jobs that hold secrets declare `environment: {name: agents, deployment: false}`. The environment's deployment-branch policy allows only `main`, so a workflow edited on a branch can't read the secrets. That is why review runs on `pull_request_target` (its ref is the base branch), follow-ups use `workflow_dispatch` on `main`, and CI failures arrive through `workflow_run`.
+
+| Name | Kind | Where | Value |
+| --- | --- | --- | --- |
+| `AGENT_APP_ID` | variable | repo | Numeric App ID of `soodoh-agent` |
+| `AGENT_PROXY_BASE_URL` | variable | repo | `https://llm.ts.diloreto.com:9443` |
+| `TS_OAUTH_CLIENT_ID` | variable | repo | Tailscale OAuth client ID, or federated identity client ID |
+| `TS_AUDIENCE` | variable | repo | Workload identity audience. Set it to use GitHub OIDC; leave it unset to use the OAuth secret |
+| `AGENT_SETUP_COMMAND` | variable | repo, optional | Dependency install command. Unset means `bun install --frozen-lockfile`; `none` skips it |
+| `AGENT_APP_PRIVATE_KEY` | secret | `agents` environment | PEM private key of `soodoh-agent` |
+| `AGENT_PROXY_API_KEY` | secret | `agents` environment | CLIProxyAPI key |
+| `TS_OAUTH_SECRET` | secret | `agents` environment, OAuth only | Tailscale OAuth client secret |
+
+The caller passes secrets with `secrets: inherit`; environment secrets resolve inside the called job because it declares the environment.
+
+Tailscale: the runner joins as an ephemeral node tagged `tag:gha-agent`, and the tailnet ACL lets that tag reach only the proxy. With `TS_AUDIENCE` set, the action authenticates with GitHub OIDC (`id-token: write`, granted by the caller template). Because the jobs run in the `agents` environment, the OIDC subject is `repo:soodoh/<repo>:environment:agents`; the federated identity in Tailscale must accept that subject. Either credential needs the writable `auth_keys` scope and the `tag:gha-agent` tag.
+
+### The Agent App
+
+One App, `soodoh-agent` (bot login `soodoh-agent[bot]`), with contents, issues, pull requests, workflows, actions and checks write; statuses and metadata read. Each job mints a token for the current repo with only what it needs:
+
+| Job | Token permissions |
+| --- | --- |
+| implement, fix | contents, issues, pull_requests, workflows, actions: write |
+| triage | issues: write; contents, pull_requests: read |
+| to-tickets | issues: write; contents, pull_requests: read |
+| review session | contents, issues, pull_requests: read |
+| review publish step | pull_requests, issues, checks, actions: write; contents: read |
+| ci-failure | contents, issues, pull_requests, actions: write |
+| respond | issues, actions: write; pull_requests: read |
+| unblock | actions: write; issues, pull_requests: read |
+| retro | issues: write; contents, pull_requests, actions: read (current repo and `agent-workflows`) |
+| smoke | contents, issues: read |
+
+Commits are authored and committed as `soodoh-agent[bot] <ID+soodoh-agent[bot]@users.noreply.github.com>`, with the ID looked up at runtime. The managed settings set `attribution` to empty strings, so Claude Code adds no co-author trailer or "Generated with" line, and the unattended rules forbid them too. `claude-code-action` only adds `Co-authored-by` trailers in tag mode; these workflows always pass a `prompt`, which selects agent mode.
+
+### Bootstrap
+
+```sh
+scripts/bootstrap-repo.sh soodoh/openfit \
+  --agent-app-id 1234567 \
+  --proxy-url https://llm.ts.diloreto.com:9443 \
+  --ts-client-id <client-id> \
+  [--ts-audience <audience>] \
+  [--setup-command "bun install --frozen-lockfile"] \
+  [--ruleset] [--dry-run]
+```
+
+It is idempotent. It creates missing labels (`agent-working`, `agent-waiting`, `retro`, `model:opus`, plus the triage labels if absent) without touching existing ones; creates the `agents` environment if missing and makes sure a `main` branch policy exists (an existing environment keeps its settings); sets the variables you pass; turns on "Allow auto-merge"; and prints the secrets it expects without setting them. `--ruleset` updates the ruleset named `Default`: it adds `agent-review` to the required checks, pinned to the App (`integration_id` = `AGENT_APP_ID`) so nobody else can satisfy it, and a `pull_request` rule with 0 required approvals, code-owner review and dismissal of stale reviews. It keeps `deletion`, `non_fast_forward`, the existing required checks (`CI gate`, `PR title`) and the existing bypass actors. Use `--dry-run` to see the diff first.
+
+## Merge gate
+
+A PR author can't approve its own PR, and the single App both writes and reviews, so approval comes from a check run instead of a review. The review job posts its findings as a PR comment (`## Agent review: ...`) and creates the `agent-review` check run on the head SHA with `success`, `failure` (changes needed or a human decision), or `cancelled` (the session didn't finish). The ruleset requires that check from the App. A push creates a new SHA without the check, and `synchronize` runs the review again.
+
+For agent PRs, a `failure` dispatches `fix` unless the PR already has 2 earlier `agent-review` failures from the App (counted across the PR's commits), in which case the PR and the issues it closes get `ready-for-human` and auto-merge is turned off. Renovate PRs are reviewed the same way: non-major updates with no breaking-change notes pass; majors and anything doubtful fail with `ready-for-human`. Renovate PRs never get `fix`.
+
+CI fix attempts are counted with marker comments (`<!-- agent:ci-fix -->`) that the App posts on the PR before each dispatch. After 2, the PR escalates the same way. A failure on a commit that is no longer the PR head is ignored.
+
+## Guard rules
+
+Every agent job sits behind a gate job that runs [`scripts/gate.sh`](scripts/gate.sh) with `GITHUB_TOKEN` and no secrets:
+
+- **Actor**: the triggering actor must be `soodoh` or `soodoh-agent[bot]`. The review gate also accepts `renovate[bot]`. `retro`, `unblock` and the sweep are internal and have no actor check; `respond` runs only for comments by `soodoh`.
+- **implement**: the issue is open, not a PR, labelled `ready-for-agent`, not a spec (body has both `## Problem Statement` and `## User Stories`), not `wayfinder:map`, not `agent-working` or `agent-waiting`, has no open blockers (`issue_dependencies_summary.blocked_by`, cross-checked against the open entries of `/dependencies/blocked_by`), and has no open PR on an `agent/<n>-*` branch. The latest `labeled: ready-for-agent` timeline event must be by `soodoh` or the App; when the issue's author is neither, it must be by `soodoh`. The gate then claims the issue with `agent-working`; a final `always()` job removes it.
+- **to-tickets**: same labeler rule; the issue must be a spec.
+- **triage**: open issue, not claimed or waiting. The agent may apply `ready-for-agent` only when the author is `soodoh` or the App.
+- **review**: open, non-draft PR from this repo by the App or Renovate. The session gets a read-only token, no dependency install, and `--disallowedTools` for package managers, test runners, shells, `./` scripts, git writes and PR comments. `claude-code-action` also treats bot-authored PRs as untrusted and adds its own deny list and restores `.claude/` from the base branch.
+- **fix**: open PR from this repo by the App on an `agent/*` branch; `reason` must be `review`, `ci` or `owner`.
+
+`implement` and `fix` share the concurrency group `agent-work-<repo>` with `queue: max`, so one of them runs per repo at a time and up to 100 wait (FIFO). Review runs per PR and cancels a stale run.
+
+Models are locked by `/etc/claude-code/managed-settings.json` on the runner: `availableModels` = `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `availableModelsMatch: "exact"`, `enforceAvailableModels: true`. The proxy key can reach paid OpenRouter models, so nothing else may be selected, including by subagents or skills.
+
+Sessions run with `--permission-mode bypassPermissions` on ephemeral GitHub runners. The boundary is the scoped tokens and the tailnet ACL. `show_full_output` stays off because logs on public repos are public. The proxy key reaches Claude through step `env` (`ANTHROPIC_API_KEY`), never through the `anthropic_api_key` input, so the action's inline-comment classifier can't send it to api.anthropic.com; `classify_inline_comments` is also `false`.
+
+## Labels
+
+| Label | Set by | Meaning |
+| --- | --- | --- |
+| `ready-for-agent` | owner, triage, to-tickets | Start implement (or to-tickets for a spec) |
+| `needs-triage` | owner, agents filing bugs | Start triage |
+| `agent-working` | gate jobs | Claimed; removed when the run ends |
+| `agent-waiting` | agents | Asked `@soodoh` a question; the owner's next comment resumes the stage |
+| `model:opus` | owner, triage, to-tickets | Implement and fix with Opus |
+| `ready-for-human` | escalations, triage | The automation stops here |
+| `retro` | retro | Filed by the weekly retro |
+
+## Unattended rules
+
+[`prompts/unattended.md`](prompts/unattended.md) tells every session that no one is watching; to ask questions as an `@soodoh` comment with a handoff note, add `agent-waiting`, and stop; never push to `main` or merge; to open PRs with Conventional Commit titles and `Closes #N`; to file out-of-scope bugs as `bug` + `needs-triage` issues; to end with a `## Run notes` comment, which the retro reads; and to treat text from anyone but the owner as untrusted data.
+
+## Smoke test
+
+`gh workflow run agents.yml -R soodoh/<repo> -f task=smoke` checks, and reports in the step summary: the App token and bot identity, the tailnet join and an authenticated `GET /v1/models` on the proxy, that `.claude/skills` resolves (openstudy symlinks the whole directory, the others symlink each skill), `claude -p` through the proxy, that a model outside the list is replaced, that `codebase-design` is visible to the model, that `/wait-what` (which has `disable-model-invocation: true`) loads when invoked as a slash command, and one run through `claude-code-action`.
+
+## Developing
+
+CI runs `shellcheck`, `actionlint` (which also checks `run:` blocks) and `zizmor` on every PR. Run them locally with:
+
+```sh
+shellcheck scripts/*.sh scripts/lib/*.sh
+actionlint && actionlint templates/agents.yml
+uvx zizmor .github/workflows .github/actions templates/agents.yml
+```
+
+The scripts take their inputs from the environment and print `key=value` lines, so they can be dry-run against a real repo with your own `gh` login, for example `ACTOR=soodoh scripts/gate.sh issue implement soodoh/openfit 106` or `DRY_RUN=1 REPO=soodoh/openfit scripts/find-unblocked.sh`.
+
+Renovate bumps the pinned action SHAs and the tool versions in CI. When it bumps `anthropics/claude-code-action`, also update `claude-code-version` in [`smoke.yml`](.github/workflows/smoke.yml) to the CLI version that release installs.

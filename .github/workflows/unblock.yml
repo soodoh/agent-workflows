@@ -1,0 +1,55 @@
+name: unblock
+
+# Dispatch implement for ready-for-agent issues that can start now. With
+# `closed`, only the issues the closed issue was blocking are checked (the
+# issues: closed path); without it, every open ready-for-agent issue is (the
+# daily sweep). Candidates pass the same guards as the implement job.
+
+on:
+  workflow_call:
+    inputs:
+      closed:
+        description: Number of the issue that was just closed. Empty runs the full sweep.
+        type: string
+        default: ""
+      limit:
+        description: Most implement dispatches per run.
+        type: number
+        default: 3
+    secrets:
+      AGENT_APP_PRIVATE_KEY:
+        required: false
+
+permissions: {}
+
+jobs:
+  unblock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: agents
+      deployment: false
+    permissions: {}
+    steps:
+      - uses: soodoh/agent-workflows/.github/actions/tools@main
+      - name: Check the closed issue number
+        env:
+          CLOSED: ${{ inputs.closed }}
+        run: |
+          [[ -z "$CLOSED" || "$CLOSED" =~ ^[0-9]+$ ]] || { echo "::error::closed must be a number"; exit 1; }
+      - name: Mint the Agent App token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-issues: read
+          permission-pull-requests: read
+          permission-actions: write
+      - name: Find and dispatch unblocked issues
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          CLOSED: ${{ inputs.closed }}
+          LIMIT: ${{ inputs.limit }}
+        run: find-unblocked.sh

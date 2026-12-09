@@ -1,0 +1,132 @@
+name: to-tickets
+
+# Break a ready-for-agent spec into tickets with /to-tickets. The first pass
+# posts the draft breakdown and waits for the owner (agent-waiting). After the
+# owner replies, the second pass publishes the approved tickets as sub-issues
+# with native blocking edges, or revises the draft and waits again.
+
+on:
+  workflow_call:
+    inputs:
+      number:
+        description: Spec issue number.
+        type: string
+        required: true
+      reason:
+        description: owner-replied for the second pass, otherwise empty.
+        type: string
+        default: ""
+      setup-command:
+        description: Dependency install command. Empty uses vars.AGENT_SETUP_COMMAND, then bun install --frozen-lockfile. "none" skips it.
+        type: string
+        default: ""
+    secrets:
+      AGENT_APP_PRIVATE_KEY:
+        required: false
+      AGENT_PROXY_API_KEY:
+        required: false
+      TS_OAUTH_SECRET:
+        required: false
+
+permissions: {}
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: read
+    outputs:
+      ok: ${{ steps.gate.outputs.ok }}
+      model: ${{ steps.gate.outputs.model }}
+      number: ${{ steps.gate.outputs.number }}
+    steps:
+      - uses: soodoh/agent-workflows/.github/actions/tools@main
+      - name: Check guards
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ inputs.number }}
+        run: gate.sh issue to-tickets "$REPO" "$NUMBER"
+      - name: Claim the spec
+        if: steps.gate.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ steps.gate.outputs.number }}
+        run: gh issue edit "$NUMBER" -R "$REPO" --add-label agent-working
+
+  to-tickets:
+    needs: gate
+    if: needs.gate.outputs.ok == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: agents
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Set up the agent
+        id: setup
+        uses: soodoh/agent-workflows/.github/actions/agent-setup@main
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: read
+          tailscale-client-id: ${{ vars.TS_OAUTH_CLIENT_ID }}
+          tailscale-audience: ${{ vars.TS_AUDIENCE }}
+          tailscale-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          proxy-base-url: ${{ vars.AGENT_PROXY_BASE_URL }}
+          proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
+          # Exploring the codebase needs no dependencies.
+          setup-command: none
+
+      - name: Break the spec into tickets
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
+        with:
+          github_token: ${{ steps.setup.outputs.token }}
+          bot_id: ${{ steps.setup.outputs.bot-id }}
+          bot_name: ${{ steps.setup.outputs.bot-name }}
+          allowed_bots: soodoh-agent
+          classify_inline_comments: "false"
+          prompt: |
+            /to-tickets #${{ needs.gate.outputs.number }}
+
+            This run is unattended. ${{ inputs.reason != 'owner-replied' && 'This is the first pass. Do steps 1 to 3, then do step 4 ("Quiz the user") by posting the numbered breakdown as a comment on the spec and following the unattended rules for asking. Do not publish any tickets in this run.' || 'This is a later pass: the owner replied to your draft breakdown on the spec. Read the comments since your draft. If the owner approved the breakdown (with or without small edits), publish it now (step 5). If the owner asked for changes, revise the draft, post it again and wait as before, without publishing.' }}
+
+            When you publish:
+            - Create the tickets in dependency order as sub-issues of #${{ needs.gate.outputs.number }}, following docs/agents/issue-tracker.md.
+            - Add every native blocking edge before you label a ticket. Add `ready-for-agent` to each ticket last, after its edges exist, because the label starts the implementer.
+            - Add `model:opus` to tickets whose work is complex.
+            - Don't change the spec's labels, body or state.
+            - Comment on the spec with the list of tickets you created.
+          claude_args: >-
+            --model ${{ needs.gate.outputs.model }}
+            --effort high
+            --permission-mode bypassPermissions
+            --append-system-prompt-file ${{ steps.setup.outputs.prompt-file }}
+            --disallowedTools "Bash(git push:*)" "Bash(git commit:*)" "Bash(gh issue close:*)"
+
+  release:
+    needs: [gate, to-tickets]
+    if: always() && needs.gate.outputs.ok == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Remove agent-working
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ needs.gate.outputs.number }}
+        run: gh issue edit "$NUMBER" -R "$REPO" --remove-label agent-working

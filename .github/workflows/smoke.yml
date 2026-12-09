@@ -1,0 +1,123 @@
+name: smoke
+
+# Check the whole agent path in a consumer repo without touching issues or PRs:
+# App token, tailnet, proxy, model lock, project skills, and one run through
+# claude-code-action. Results go to the step summary.
+
+on:
+  workflow_call:
+    inputs:
+      setup-command:
+        description: Dependency install command. Empty uses vars.AGENT_SETUP_COMMAND, then bun install --frozen-lockfile. "none" skips it.
+        type: string
+        default: ""
+      model-skill:
+        description: A project skill the model may invoke; it must be listed.
+        type: string
+        default: codebase-design
+      manual-skill:
+        description: A harmless skill with disable-model-invocation, run by slash command.
+        type: string
+        default: wait-what
+      manual-skill-marker:
+        description: Text from the manual skill's body that shows it was loaded.
+        type: string
+        default: ASD-STE100
+      claude-code-version:
+        description: Claude Code CLI version for the direct checks. Match the version claude-code-action installs.
+        type: string
+        default: 2.1.337
+    secrets:
+      AGENT_APP_PRIVATE_KEY:
+        required: false
+      AGENT_PROXY_API_KEY:
+        required: false
+      TS_OAUTH_SECRET:
+        required: false
+
+permissions: {}
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: agents
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: soodoh/agent-workflows/.github/actions/tools@main
+      - name: Check the actor
+        env:
+          ACTOR: ${{ github.actor }}
+        run: |
+          out="$(gate.sh actor "$ACTOR")"
+          grep -qx 'ok=true' <<<"$out" || exit 1
+
+      - name: Set up the agent
+        id: setup
+        uses: soodoh/agent-workflows/.github/actions/agent-setup@main
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: read
+          tailscale-client-id: ${{ vars.TS_OAUTH_CLIENT_ID }}
+          tailscale-audience: ${{ vars.TS_AUDIENCE }}
+          tailscale-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          proxy-base-url: ${{ vars.AGENT_PROXY_BASE_URL }}
+          proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
+          setup-command: ${{ inputs.setup-command || vars.AGENT_SETUP_COMMAND || 'bun install --frozen-lockfile' }}
+
+      - name: Install the Claude Code CLI
+        env:
+          VERSION: ${{ inputs.claude-code-version }}
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash -s -- "$VERSION"
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+
+      - name: Run the smoke checks
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
+          MODEL_SKILL: ${{ inputs.model-skill }}
+          MANUAL_SKILL: ${{ inputs.manual-skill }}
+          MARKER: ${{ inputs.manual-skill-marker }}
+        run: smoke.sh
+
+      - name: Run through claude-code-action
+        id: action
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
+        with:
+          github_token: ${{ steps.setup.outputs.token }}
+          bot_id: ${{ steps.setup.outputs.bot-id }}
+          bot_name: ${{ steps.setup.outputs.bot-name }}
+          allowed_bots: soodoh-agent
+          classify_inline_comments: "false"
+          path_to_bun_executable: ${{ steps.setup.outputs.bun-path }}
+          prompt: Reply with exactly OK and nothing else. Don't use any tools.
+          claude_args: >-
+            --model claude-haiku-5-5
+            --max-turns 2
+            --permission-mode bypassPermissions
+            --append-system-prompt-file ${{ steps.setup.outputs.prompt-file }}
+
+      - name: Report the action run
+        if: always()
+        env:
+          OUTCOME: ${{ steps.action.outcome }}
+          EXECUTION_FILE: ${{ steps.action.outputs.execution_file }}
+        run: |
+          result=""
+          if [[ -n "$EXECUTION_FILE" && -f "$EXECUTION_FILE" ]]; then
+            result="$(jq -r '[.[] | select(.type == "result")] | last | .result // ""' "$EXECUTION_FILE" | head -c 200)"
+          fi
+          if [[ "$OUTCOME" == "success" && "$result" == *OK* ]]; then
+            echo "- PASS: claude-code-action replied through the proxy" >>"$GITHUB_STEP_SUMMARY"
+          else
+            echo "- FAIL: claude-code-action ($OUTCOME) replied: ${result:-nothing}" >>"$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
