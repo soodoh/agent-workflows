@@ -223,6 +223,9 @@ runs:
       shell: bash
       run: |
         # Only these models can be selected, by flag, setting, alias or subagent.
+        # A -p session ends when the model stops, and background commands and
+        # subagents die with it, so everything runs in the foreground (Monitor
+        # can't be made to) with 30 minutes for slow checks such as e2e.
         sudo mkdir -p /etc/claude-code
         sudo tee /etc/claude-code/managed-settings.json >/dev/null <<'EOF'
         {
@@ -230,8 +233,11 @@ runs:
           "availableModelsMatch": "exact",
           "enforceAvailableModels": true,
           "attribution": { "commit": "", "pr": "", "sessionUrl": false },
-          "permissions": { "deny": ["Workflow"] },
+          "permissions": { "deny": ["Workflow", "Monitor"] },
           "env": {
+            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+            "BASH_DEFAULT_TIMEOUT_MS": "1800000",
+            "BASH_MAX_TIMEOUT_MS": "1800000",
             "DISABLE_AUTOUPDATER": "1",
             "DISABLE_TELEMETRY": "1",
             "DISABLE_ERROR_REPORTING": "1"

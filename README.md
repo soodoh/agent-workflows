@@ -127,7 +127,7 @@ Every agent job sits behind a gate job that runs [`scripts/gate.sh`](scripts/gat
 
 `implement` and `fix` share the concurrency group `agent-work-<repo>` with `queue: max`, so one of them runs per repo at a time and up to 100 wait (FIFO). Review runs per PR and cancels a stale run.
 
-Models are locked by `/etc/claude-code/managed-settings.json` on the runner: `availableModels` = `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `availableModelsMatch: "exact"`, `enforceAvailableModels: true`. The proxy key can reach paid OpenRouter models, so nothing else may be selected, including by subagents or skills.
+Models are locked by `/etc/claude-code/managed-settings.json` on the runner: `availableModels` = `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `availableModelsMatch: "exact"`, `enforceAvailableModels: true`. The proxy key can reach paid OpenRouter models, so nothing else may be selected, including by subagents or skills. The same file sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, denies `Workflow` and `Monitor`, and raises the Bash timeouts to 30 minutes: a `-p` session ends when the model stops, and background commands and subagents end with it, which once lost implement runs that were waiting on a background `verify` (#14).
 
 Sessions run with `--permission-mode bypassPermissions` on ephemeral GitHub runners. The boundary is the scoped tokens and the tailnet ACL. `show_full_output` stays off because logs on public repos are public. The proxy key reaches Claude through step `env` (`ANTHROPIC_API_KEY`), never through the `anthropic_api_key` input, so the action's inline-comment classifier can't send it to api.anthropic.com; `classify_inline_comments` is also `false`.
 
