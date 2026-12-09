@@ -5,10 +5,10 @@
 #   scripts/bootstrap-repo.sh OWNER/REPO [options]
 #
 # Options:
-#   --agent-app-id ID      set vars.AGENT_APP_ID (numeric App ID of soodoh-agent)
-#   --proxy-url URL        set vars.AGENT_PROXY_BASE_URL (e.g. https://llm.ts.diloreto.com:9443)
-#   --ts-client-id ID      set vars.TS_OAUTH_CLIENT_ID (Tailscale OAuth or federated identity client ID)
-#   --ts-audience AUD      set vars.TS_AUDIENCE (workload identity only; leave unset for an OAuth client)
+#   --agent-app-id ID      set vars.AGENT_APP_ID (default: soodoh-agent's App ID)
+#   --proxy-url URL        set vars.AGENT_PROXY_BASE_URL (default: https://llm.ts.diloreto.com:9443)
+#   --ts-client-id ID      set vars.TS_OAUTH_CLIENT_ID (default: the shared federated identity)
+#   --ts-audience AUD      set vars.TS_AUDIENCE (default: the shared identity's audience; pass "" for an OAuth client)
 #   --setup-command CMD    set vars.AGENT_SETUP_COMMAND (optional; default is bun install --frozen-lockfile)
 #   --ruleset              also update the repo's "Default" ruleset (see below)
 #   --dry-run              print what would change without writing
@@ -29,7 +29,13 @@ set -euo pipefail
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 
 repo=""
-app_id="" proxy_url="" ts_client_id="" ts_audience="" setup_command=""
+# Shared by every consumer repo: one App, one proxy, and one Tailscale federated
+# identity (subject repo:soodoh/*:environment:agents). None of these is secret.
+app_id="6129794"
+proxy_url="https://llm.ts.diloreto.com:9443"
+ts_client_id="TBzDuyZxAb11CNTRL-kSnWwsVGrP11CNTRL"
+ts_audience="api.tailscale.com/TBzDuyZxAb11CNTRL-kSnWwsVGrP11CNTRL"
+setup_command=""
 do_ruleset=0 dry_run=0
 while (($#)); do
   case "$1" in
