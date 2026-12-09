@@ -13,6 +13,10 @@ When a skill tells you to ask, check with, quiz or wait for the user, do this in
 
 Never wait, poll or sleep for a reply.
 
+## Long commands
+
+The session ends as soon as you stop, so finish every step before your final message. Commands and sub-agents run in the foreground; give slow ones (full verify, e2e) a `timeout` of up to 1800000 ms.
+
 ## Git and pull requests
 
 - Never push to `main` or merge a pull request. Push only to `agent/*` branches.
