@@ -31,7 +31,7 @@ usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 
 repo=""
 # Shared by every consumer repo: one App, one proxy, and one Tailscale federated
-# identity (subject repo:soodoh/*:environment:agents). None of these is secret.
+# identity (subject repo:soodoh@18269267/*:environment:agents). None of these is secret.
 app_id="6129794"
 bot_login="soodoh-agent[bot]"
 proxy_url="https://llm.ts.diloreto.com:9443"
@@ -165,6 +165,19 @@ if [[ "$(gh api "repos/$repo" --jq .allow_auto_merge)" == "true" ]]; then
 else
   say "  allow auto-merge"
   run gh api -X PATCH "repos/$repo" -F allow_auto_merge=true --silent
+fi
+
+# 4a. OIDC subject --------------------------------------------------------
+# The shared Tailscale identity matches repo:soodoh@18269267/*:environment:agents,
+# GitHub's immutable subject format (owner and repo IDs), so a renamed or
+# reclaimed login can't match it.
+say "OIDC subject"
+if [[ "$(gh api "repos/$repo/actions/oidc/customization/sub" --jq .use_immutable_subject)" == "true" ]]; then
+  say "  immutable subject already on"
+else
+  say "  turn on the immutable subject"
+  run gh api -X PUT "repos/$repo/actions/oidc/customization/sub" --input - --silent \
+    <<<'{"use_default":true,"use_immutable_subject":true}'
 fi
 
 # 4b. Actions event policy -------------------------------------------------
