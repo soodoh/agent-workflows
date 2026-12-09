@@ -89,6 +89,7 @@ jobs:
           setup-command: none
 
       - name: Break the spec into tickets
+        id: claude
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         env:
           ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
@@ -115,6 +116,12 @@ jobs:
             --permission-mode bypassPermissions
             --append-system-prompt-file ${{ steps.setup.outputs.prompt-file }}
             --disallowedTools "Bash(git push:*)" "Bash(git commit:*)" "Bash(gh issue close:*)"
+
+      - name: Summarize the session
+        if: always() && steps.claude.outputs.execution_file != ''
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: '"$AGENT_WORKFLOWS_DIR/scripts/session-summary.sh"'
 
   release:
     needs: [gate, to-tickets]

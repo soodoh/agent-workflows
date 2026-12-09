@@ -126,6 +126,12 @@ jobs:
             --permission-mode bypassPermissions
             --append-system-prompt-file ${{ steps.setup.outputs.prompt-file }}
 
+      - name: Summarize the session
+        if: always() && steps.claude.outputs.execution_file != ''
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: '"$AGENT_WORKFLOWS_DIR/scripts/session-summary.sh"'
+
       - name: Check the PR and auto-merge
         if: always() && steps.setup.outcome == 'success'
         env:
