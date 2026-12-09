@@ -6,7 +6,7 @@
 #
 # Options:
 #   --agent-app-id ID      set vars.AGENT_APP_ID (default: the agent App's ID)
-#   --bot-login LOGIN      set vars.AGENT_BOT_LOGIN (default: friendly-neighborhood-agent[bot])
+#   --bot-login LOGIN      set vars.AGENT_BOT_LOGIN (default: soodoh-agent[bot])
 #   --proxy-url URL        set vars.AGENT_PROXY_BASE_URL (default: https://llm.ts.diloreto.com:9443)
 #   --ts-client-id ID      set vars.TS_OAUTH_CLIENT_ID (default: the shared federated identity)
 #   --ts-audience AUD      set vars.TS_AUDIENCE (default: the shared identity's audience; pass "" for an OAuth client)
@@ -33,7 +33,7 @@ repo=""
 # Shared by every consumer repo: one App, one proxy, and one Tailscale federated
 # identity (subject repo:soodoh/*:environment:agents). None of these is secret.
 app_id="6129794"
-bot_login="friendly-neighborhood-agent[bot]"
+bot_login="soodoh-agent[bot]"
 proxy_url="https://llm.ts.diloreto.com:9443"
 ts_client_id="TBzDuyZxAb11CNTRL-kSnWwsVGrP11CNTRL"
 ts_audience="api.tailscale.com/TBzDuyZxAb11CNTRL-kSnWwsVGrP11CNTRL"
