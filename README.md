@@ -98,6 +98,8 @@ scripts/bootstrap-repo.sh soodoh/<repo> [--setup-command CMD] [--ruleset] [--dry
 
 The App ID, proxy URL and Tailscale client ID and audience default to the shared values; override them with `--agent-app-id`, `--proxy-url`, `--ts-client-id` and `--ts-audience`. One Tailscale federated identity, with subject `repo:soodoh/*:environment:agents`, serves every repo, so a new repo needs no Tailscale change. Adding a repo is: install the App on it, run the bootstrap, set `AGENT_APP_PRIVATE_KEY` and `AGENT_PROXY_API_KEY` in its `agents` environment, add `agents.yml` and CODEOWNERS, then run the bootstrap again with `--ruleset`.
 
+It also creates (or updates) an Actions policy named "Agents workflow events" that allows `pull_request_target` for `agents.yml` only. GitHub blocks that event on public repos by default, and the review needs it; other workflows keep the default.
+
 It is idempotent. It creates missing labels (`agent-working`, `agent-waiting`, `retro`, `model:opus`, plus the triage labels if absent) without touching existing ones; creates the `agents` environment if missing and makes sure a `main` branch policy exists (an existing environment keeps its settings); sets the variables you pass; turns on "Allow auto-merge"; and prints the secrets it expects without setting them. `--ruleset` updates the ruleset named `Default`: it adds `agent-review` to the required checks, pinned to the App (`integration_id` = `AGENT_APP_ID`) so nobody else can satisfy it, and a `pull_request` rule with 0 required approvals, code-owner review and dismissal of stale reviews. It keeps `deletion`, `non_fast_forward`, the existing required checks (`CI gate`, `PR title`) and the existing bypass actors. Use `--dry-run` to see the diff first.
 
 ## Merge gate
