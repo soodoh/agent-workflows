@@ -20,6 +20,9 @@ on:
       AGENT_APP_PRIVATE_KEY:
         required: false
 
+env:
+  AGENT_BOT: ${{ vars.AGENT_BOT_LOGIN }}
+
 permissions: {}
 
 jobs:

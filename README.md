@@ -8,7 +8,7 @@ Reusable GitHub Actions workflows that run Claude Code agents on `soodoh/openfit
 issue labelled needs-triage ──> triage ──> ready-for-agent / needs-info / ready-for-human
 issue labelled ready-for-agent ─┬─> to-tickets (specs) ──> draft, agent-waiting ──> owner replies ──> sub-issues with blocking edges, ready-for-agent
                                 └─> implement (everything else) ──> agent/<n>-<slug> branch, PR, auto-merge
-PR by soodoh-agent or Renovate ──> review ──> agent-review check run (success | failure)
+PR by the agent App or Renovate ──> review ──> agent-review check run (success | failure)
                                               └─ failure ──> fix (2 rounds) ──> ready-for-human
 CI fails on an agent/* branch ──> ci-failure ──> fix (2 attempts) ──> ready-for-human
 issue closed / daily sweep ──> unblock ──> implement for issues with no open blockers
@@ -23,7 +23,7 @@ manual ──> smoke
 | `implement.yml` | `ready-for-agent` label, or dispatch `task=implement` | Sonnet, high (Opus with `model:opus`) | `/implement`, push, PR with `Closes #N`, `gh pr merge --auto --squash` |
 | `to-tickets.yml` | `ready-for-agent` label on a spec, or dispatch | Opus, high | First pass posts the breakdown and waits; second pass publishes sub-issues |
 | `respond.yml` | owner comment on an `agent-waiting` issue or PR | none | Removes `agent-waiting` and dispatches the waiting stage |
-| `review.yml` | `pull_request_target` on PRs by `soodoh-agent[bot]` or `renovate[bot]` | Opus, high | `/code-review` of the diff only, PR comment, `agent-review` check run |
+| `review.yml` | `pull_request_target` on PRs by the agent App's bot (`vars.AGENT_BOT_LOGIN`) or `renovate[bot]` | Opus, high | `/code-review` of the diff only, PR comment, `agent-review` check run |
 | `fix.yml` | dispatch `task=fix` with `reason=review\|ci\|owner` | Sonnet, high (Opus with `model:opus`) | Push follow-up commits to the agent PR |
 | `ci-failure.yml` | `workflow_run` of CI, failed, on `agent/*` | none | Dispatches `fix` (max 2 per PR), then escalates |
 | `unblock.yml` | `issues: closed`, daily schedule, or dispatch `task=sweep` | none | Dispatches `implement` for unblocked issues (3 per close, 5 per sweep) |
@@ -43,7 +43,7 @@ Reusable workflows call the composite actions as `soodoh/agent-workflows/.github
 
 ## Setting up a consumer repo
 
-1. Install the `soodoh-agent` GitHub App on the repo (and on this repo, for retro issues).
+1. Install the agent GitHub App (`friendly-neighborhood-agent`) on the repo (and on this repo, for retro issues).
 2. Run the bootstrap script (below).
 3. Add the secrets to the `agents` environment.
 4. Copy [`templates/agents.yml`](templates/agents.yml) to `.github/workflows/agents.yml`. Check the CI workflow name under `on.workflow_run.workflows`.
@@ -57,12 +57,13 @@ All jobs that hold secrets declare `environment: {name: agents, deployment: fals
 
 | Name | Kind | Where | Value |
 | --- | --- | --- | --- |
-| `AGENT_APP_ID` | variable | repo | Numeric App ID of `soodoh-agent` |
+| `AGENT_APP_ID` | variable | repo | Numeric App ID of the agent App |
+| `AGENT_BOT_LOGIN` | variable | repo | The App's bot login, `friendly-neighborhood-agent[bot]`. Rename the App, then update this |
 | `AGENT_PROXY_BASE_URL` | variable | repo | `https://llm.ts.diloreto.com:9443` |
 | `TS_OAUTH_CLIENT_ID` | variable | repo | Tailscale OAuth client ID, or federated identity client ID |
 | `TS_AUDIENCE` | variable | repo | Workload identity audience. Set it to use GitHub OIDC; leave it unset to use the OAuth secret |
 | `AGENT_SETUP_COMMAND` | variable | repo, optional | Dependency install command. Unset means `bun install --frozen-lockfile`; `none` skips it |
-| `AGENT_APP_PRIVATE_KEY` | secret | `agents` environment | PEM private key of `soodoh-agent` |
+| `AGENT_APP_PRIVATE_KEY` | secret | `agents` environment | PEM private key of the agent App |
 | `AGENT_PROXY_API_KEY` | secret | `agents` environment | CLIProxyAPI key |
 | `TS_OAUTH_SECRET` | secret | `agents` environment, OAuth only | Tailscale OAuth client secret |
 
@@ -72,7 +73,7 @@ Tailscale: the runner joins as an ephemeral node tagged `tag:gha-agent`, and the
 
 ### The Agent App
 
-One App, `soodoh-agent` (bot login `soodoh-agent[bot]`), with contents, issues, pull requests, workflows, actions and checks write; statuses and metadata read. Each job mints a token for the current repo with only what it needs:
+One App, `friendly-neighborhood-agent` (bot login `friendly-neighborhood-agent[bot]`, kept in `vars.AGENT_BOT_LOGIN`), with contents, issues, pull requests, workflows, actions and checks write; statuses and metadata read. Each job mints a token for the current repo with only what it needs:
 
 | Job | Token permissions |
 | --- | --- |
@@ -87,7 +88,7 @@ One App, `soodoh-agent` (bot login `soodoh-agent[bot]`), with contents, issues, 
 | retro | issues: write; contents, pull_requests, actions: read (current repo and `agent-workflows`) |
 | smoke | contents, issues: read |
 
-Commits are authored and committed as `soodoh-agent[bot] <ID+soodoh-agent[bot]@users.noreply.github.com>`, with the ID looked up at runtime. The managed settings set `attribution` to empty strings, so Claude Code adds no co-author trailer or "Generated with" line, and the unattended rules forbid them too. `claude-code-action` only adds `Co-authored-by` trailers in tag mode; these workflows always pass a `prompt`, which selects agent mode.
+Commits are authored and committed as `<slug>[bot] <ID+<slug>[bot]@users.noreply.github.com>`, with the ID looked up at runtime. The managed settings set `attribution` to empty strings, so Claude Code adds no co-author trailer or "Generated with" line, and the unattended rules forbid them too. `claude-code-action` only adds `Co-authored-by` trailers in tag mode; these workflows always pass a `prompt`, which selects agent mode.
 
 ### Bootstrap
 
@@ -113,7 +114,7 @@ CI fix attempts are counted with marker comments (`<!-- agent:ci-fix -->`) that 
 
 Every agent job sits behind a gate job that runs [`scripts/gate.sh`](scripts/gate.sh) with `GITHUB_TOKEN` and no secrets:
 
-- **Actor**: the triggering actor must be `soodoh` or `soodoh-agent[bot]`. The review gate also accepts `renovate[bot]`. `retro`, `unblock` and the sweep are internal and have no actor check; `respond` runs only for comments by `soodoh`.
+- **Actor**: the triggering actor must be `soodoh` or the App bot (`vars.AGENT_BOT_LOGIN`). The review gate also accepts `renovate[bot]`. `retro`, `unblock` and the sweep are internal and have no actor check; `respond` runs only for comments by `soodoh`.
 - **implement**: the issue is open, not a PR, labelled `ready-for-agent`, not a spec (body has both `## Problem Statement` and `## User Stories`), not `wayfinder:map`, not `agent-working` or `agent-waiting`, has no open blockers (`issue_dependencies_summary.blocked_by`, cross-checked against the open entries of `/dependencies/blocked_by`), and has no open PR on an `agent/<n>-*` branch. The latest `labeled: ready-for-agent` timeline event must be by `soodoh` or the App; when the issue's author is neither, it must be by `soodoh`. The gate then claims the issue with `agent-working`; a final `always()` job removes it.
 - **to-tickets**: same labeler rule; the issue must be a spec.
 - **triage**: open issue, not claimed or waiting. The agent may apply `ready-for-agent` only when the author is `soodoh` or the App.

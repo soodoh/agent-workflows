@@ -28,6 +28,9 @@ on:
       TS_OAUTH_SECRET:
         required: false
 
+env:
+  AGENT_BOT: ${{ vars.AGENT_BOT_LOGIN }}
+
 permissions: {}
 
 jobs:
@@ -97,7 +100,7 @@ jobs:
           github_token: ${{ steps.setup.outputs.token }}
           bot_id: ${{ steps.setup.outputs.bot-id }}
           bot_name: ${{ steps.setup.outputs.bot-name }}
-          allowed_bots: soodoh-agent,renovate
+          allowed_bots: ${{ steps.setup.outputs.app-slug }},renovate
           classify_inline_comments: "false"
           prompt: |
             /code-review origin/${{ needs.gate.outputs.base_ref }}

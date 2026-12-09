@@ -5,7 +5,8 @@
 #   scripts/bootstrap-repo.sh OWNER/REPO [options]
 #
 # Options:
-#   --agent-app-id ID      set vars.AGENT_APP_ID (default: soodoh-agent's App ID)
+#   --agent-app-id ID      set vars.AGENT_APP_ID (default: the agent App's ID)
+#   --bot-login LOGIN      set vars.AGENT_BOT_LOGIN (default: friendly-neighborhood-agent[bot])
 #   --proxy-url URL        set vars.AGENT_PROXY_BASE_URL (default: https://llm.ts.diloreto.com:9443)
 #   --ts-client-id ID      set vars.TS_OAUTH_CLIENT_ID (default: the shared federated identity)
 #   --ts-audience AUD      set vars.TS_AUDIENCE (default: the shared identity's audience; pass "" for an OAuth client)
@@ -32,6 +33,7 @@ repo=""
 # Shared by every consumer repo: one App, one proxy, and one Tailscale federated
 # identity (subject repo:soodoh/*:environment:agents). None of these is secret.
 app_id="6129794"
+bot_login="friendly-neighborhood-agent[bot]"
 proxy_url="https://llm.ts.diloreto.com:9443"
 ts_client_id="TBzDuyZxAb11CNTRL-kSnWwsVGrP11CNTRL"
 ts_audience="api.tailscale.com/TBzDuyZxAb11CNTRL-kSnWwsVGrP11CNTRL"
@@ -41,6 +43,7 @@ while (($#)); do
   case "$1" in
     --agent-app-id) app_id="$2"; shift 2 ;;
     --proxy-url) proxy_url="$2"; shift 2 ;;
+    --bot-login) bot_login="$2"; shift 2 ;;
     --ts-client-id) ts_client_id="$2"; shift 2 ;;
     --ts-audience) ts_audience="$2"; shift 2 ;;
     --setup-command) setup_command="$2"; shift 2 ;;
@@ -149,6 +152,7 @@ set_var() {
   run gh variable set "$name" -R "$repo" --body "$value"
 }
 set_var AGENT_APP_ID "$app_id"
+set_var AGENT_BOT_LOGIN "$bot_login"
 set_var AGENT_PROXY_BASE_URL "$proxy_url"
 set_var TS_OAUTH_CLIENT_ID "$ts_client_id"
 set_var TS_AUDIENCE "$ts_audience"
@@ -165,7 +169,7 @@ fi
 
 # 5. Secrets --------------------------------------------------------------
 say "Secrets to add to the 'agents' environment (not set by this script):"
-say "  AGENT_APP_PRIVATE_KEY   PEM private key of the soodoh-agent App"
+say "  AGENT_APP_PRIVATE_KEY   PEM private key of the agent App"
 say "  AGENT_PROXY_API_KEY     CLIProxyAPI key for the LLM proxy"
 say "  TS_OAUTH_SECRET         Tailscale OAuth client secret (only without TS_AUDIENCE)"
 say "  e.g. gh secret set AGENT_PROXY_API_KEY -R $repo --env agents"
