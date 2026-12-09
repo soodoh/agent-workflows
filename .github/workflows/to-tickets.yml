@@ -111,6 +111,7 @@ jobs:
             - Create the tickets in dependency order as sub-issues of #${{ needs.gate.outputs.number }}, following docs/agents/issue-tracker.md.
             - Add every native blocking edge before you label a ticket. Add `ready-for-agent` to each ticket last, after its edges exist, because the label starts the implementer.
             - Add `model:opus` to tickets whose work is complex.
+            - In the draft, number the proposed tickets T1, T2 and so on, never `#1`: GitHub links `#N` to existing issues.
             - Don't change the spec's labels, body or state.
             - Comment on the spec with the list of tickets you created.
           claude_args: >-

@@ -35,7 +35,7 @@ day="${since%%T*}"
     jq -r '.[] | "### \(.html_url) (\(.created_at))\n\n\(.body)\n"' "$NOTES_FILE"
   else
     gh api --paginate "repos/$REPO/issues/comments?since=$since&per_page=100" \
-      --jq ".[] | select(.user.login == \"$AGENT_BOT\" and (.body | test(\"(?m)^#+ *Run notes\"))) |
+      --jq ".[] | select(.user.login == \"$AGENT_BOT\" and (.body | test(\"(?m)^#+ *Run notes\")) and (.body | startswith(\"## Agent review\") | not)) |
         \"### \\(.html_url) (\\(.created_at))\\n\\n\\(.body)\\n\""
   fi
 

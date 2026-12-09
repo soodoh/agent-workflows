@@ -12,6 +12,7 @@ PR by the agent App or Renovate ──> review ──> agent-review check run (s
                                               └─ failure ──> fix (2 rounds) ──> ready-for-human
 CI fails on an agent/* branch ──> ci-failure ──> fix (2 attempts) ──> ready-for-human
 issue closed / daily sweep ──> unblock ──> implement for issues with no open blockers
+                           └─> fix (rebase) for agent PRs that conflict with main
 owner comments on an agent-waiting thread ──> respond ──> re-runs the waiting stage
 10 run notes, or one a week old ──> retro ──> issues labelled retro + needs-triage
 manual ──> smoke
@@ -24,9 +25,9 @@ manual ──> smoke
 | `to-tickets.yml` | `ready-for-agent` label on a spec, or dispatch | Opus, high | First pass posts the breakdown and waits; second pass publishes sub-issues |
 | `respond.yml` | owner comment on an `agent-waiting` issue or PR | none | Removes `agent-waiting` and dispatches the waiting stage |
 | `review.yml` | `pull_request_target` on PRs by the agent App's bot (`vars.AGENT_BOT_LOGIN`) or `renovate[bot]` | Opus, high | `/code-review` of the diff only, PR comment, `agent-review` check run |
-| `fix.yml` | dispatch `task=fix` with `reason=review\|ci\|owner` | Sonnet, high (Opus with `model:opus`) | Push follow-up commits to the agent PR |
+| `fix.yml` | dispatch `task=fix` with `reason=review\|ci\|owner\|conflict` | Sonnet, high (Opus with `model:opus`) | Push follow-up commits to the agent PR (a rebase for `conflict`); runs in its own queue, beside implement |
 | `ci-failure.yml` | `workflow_run` of CI, failed, on `agent/*` | none | Dispatches `fix` (max 2 per PR), then escalates |
-| `unblock.yml` | `issues: closed`, daily schedule, or dispatch `task=sweep` | none | Dispatches `implement` for unblocked issues (3 per close, 5 per sweep) |
+| `unblock.yml` | `issues: closed`, daily schedule, or dispatch `task=sweep` | none | Dispatches `implement` for unblocked issues (3 per close, 5 per sweep), and `fix` with `reason=conflict` for agent PRs that conflict with their base (once per head commit, 2 attempts, then `ready-for-human`) |
 | `retro.yml` | each run-notes comment, daily schedule, or dispatch `task=retro` | Opus, high (only when due) | `/retro` on the activity since the last retro once 10 run notes are pending or the oldest is 7 days old (dispatch always runs), files issues, then marks the notes it reviewed |
 | `smoke.yml` | dispatch `task=smoke` | Haiku | End-to-end setup check, results in the step summary |
 
@@ -120,7 +121,7 @@ Every agent job sits behind a gate job that runs [`scripts/gate.sh`](scripts/gat
 
 - **Actor**: the triggering actor must be `soodoh` or the App bot (`vars.AGENT_BOT_LOGIN`). The review gate also accepts `renovate[bot]`. `retro`, `unblock` and the sweep are internal and have no actor check; `respond` runs only for comments by `soodoh`.
 - **implement**: the issue is open, not a PR, labelled `ready-for-agent`, not a spec (body has both `## Problem Statement` and `## User Stories`, or a heading that starts `## Out of Scope` or `## Non-Goals`, in any case), not `wayfinder:map`, not `agent-working` or `agent-waiting`, has no open blockers (`issue_dependencies_summary.blocked_by`, cross-checked against the open entries of `/dependencies/blocked_by`), and has no open PR on an `agent/<n>-*` branch. The latest `labeled: ready-for-agent` timeline event must be by `soodoh` or the App; when the issue's author is neither, it must be by `soodoh`. The gate then claims the issue with `agent-working`; a final `always()` job removes it.
-- **to-tickets**: same labeler rule; the issue must be a spec. The daily sweep skips specs, so a spec starts /to-tickets only when `ready-for-agent` is added or `task=to-tickets` is dispatched.
+- **to-tickets**: same labeler rule; the issue must be a spec with no sub-issues yet (published specs keep `ready-for-agent`). The daily sweep skips specs, so a spec starts /to-tickets only when `ready-for-agent` is added or `task=to-tickets` is dispatched.
 - **triage**: open issue, not claimed or waiting. The agent may apply `ready-for-agent` only when the author is `soodoh` or the App.
 - **review**: open, non-draft PR from this repo by the App or Renovate. The session gets a read-only token, no dependency install, and `--disallowedTools` for package managers, test runners, shells, `./` scripts, git writes and PR comments. `claude-code-action` also treats bot-authored PRs as untrusted and adds its own deny list and restores `.claude/` from the base branch.
 - **fix**: open PR from this repo by the App on an `agent/*` branch; `reason` must be `review`, `ci` or `owner`.

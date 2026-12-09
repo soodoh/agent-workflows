@@ -36,7 +36,7 @@ done
 
 lookback="$(jq -rn --argjson d "$LOOKBACK_DAYS" 'now - $d * 86400 | todate')"
 notes="$(gh api --paginate "repos/$REPO/issues/comments?since=$lookback&per_page=100" \
-  --jq ".[] | select(.user.login == \"$AGENT_BOT\" and (.body | test(\"(?m)^#+ *Run notes\")))
+  --jq ".[] | select(.user.login == \"$AGENT_BOT\" and (.body | test(\"(?m)^#+ *Run notes\")) and (.body | startswith(\"## Agent review\") | not))
     | {id, html_url, created_at, updated_at, body}" | jq -s .)"
 
 pending_json="$(jq --arg m "$RETRO_MARKER" \

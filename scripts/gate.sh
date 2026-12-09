@@ -90,6 +90,10 @@ gate_issue() {
     to-tickets)
       has_label "$labels" "$LABEL_READY" || refuse "#$number is not '$LABEL_READY'"
       is_spec "$body" || refuse "#$number is not a spec (see is_spec in scripts/lib/common.sh)"
+      # Published specs keep ready-for-agent; a second run would duplicate tickets.
+      local subs
+      subs="$(jq -r '.sub_issues_summary.total // 0' <<<"$json")"
+      [[ "$subs" == "0" ]] || refuse "#$number already has $subs sub-issue(s); its tickets are published"
       check_labeler "$repo" "$number" "$author"
       out model "$MODEL_OPUS"
       ;;

@@ -138,7 +138,7 @@ jobs:
             ${{ needs.gate.outputs.kind == 'renovate' && 'This is a Renovate dependency update. Read the PR body''s release notes and the lockfile diff. Verdict "pass" only for non-major updates with no breaking-change notes and nothing suspicious (new install scripts, unexpected files, changed registries). Verdict "human" for major updates, breaking-change notes, or anything you are unsure about. Never use "changes" for a Renovate PR.' || '' }}
 
             Don't post comments or reviews yourself; the workflow publishes your result. End with structured output:
-            - verdict: "pass" when nothing blocks merging; "changes" when an agent should fix specific findings; "human" when the owner must decide (design questions, risky or out-of-scope changes).
+            - verdict: "pass" when nothing blocks merging; "changes" when an agent should fix specific findings; "human" when the owner must decide (design questions, risky or out-of-scope changes). A regression against main, or a trade-off you think the owner should weigh, is "human" even when the PR discloses it: disclosure doesn't make it acceptable, and "pass" merges it automatically.
             - summary: one or two plain sentences for the check run.
             - body: the full findings in markdown, with Standards and Spec sections, each finding naming the file and what to change.
           claude_args: >-

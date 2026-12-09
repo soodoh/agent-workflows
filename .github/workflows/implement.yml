@@ -118,7 +118,7 @@ jobs:
             ${{ inputs.reason == 'owner-replied' && 'The owner replied to your earlier question on the issue. Read the latest comments and your handoff note, then continue from there.' || '' }}
 
             When the work is committed and reviewed:
-            1. Push the branch: `git push -u origin HEAD`.
+            1. Run `git fetch origin main`. If main has moved, rebase onto `origin/main`, resolve conflicts (follow the repo's AGENTS.md for anything numbered, such as migrations) and run the checks again. Then push: `git push origin HEAD`.
             2. Open a PR against main with `gh pr create`. Use a Conventional Commit title and put `Closes #${{ needs.gate.outputs.number }}` in the body.
             3. Turn on auto-merge: `gh pr merge --auto --squash`.
             4. Don't close the issue yourself; the PR closes it when it merges.
@@ -145,6 +145,8 @@ jobs:
           CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          # shellcheck source=/dev/null
+          source "$AGENT_WORKFLOWS_DIR/scripts/lib/common.sh"
           pr="$(gh pr list -R "$REPO" --state open --head "$BRANCH" --json number --jq '.[0].number // empty')"
           if [[ -n "$pr" ]]; then
             gh pr merge "$pr" -R "$REPO" --auto --squash || echo "::warning::Could not enable auto-merge on #$pr. Is auto-merge allowed in the repo settings?"
@@ -156,8 +158,19 @@ jobs:
             echo "Issue #$NUMBER is waiting on the owner." >>"$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          gh issue comment "$NUMBER" -R "$REPO" --body "@soodoh the implement run ended ($CLAUDE_OUTCOME) without a PR for \`$BRANCH\`: $RUN_URL" >/dev/null
-          echo "::warning::No PR was opened for #$NUMBER."
+          # Two runs without a PR hand the issue to the owner, so the daily
+          # sweep doesn't retry it forever.
+          misses="$(marker_comments "$REPO" "$NUMBER" "$NO_PR_MARKER" | grep -c . || true)"
+          misses=$((misses + 1))
+          if ((misses >= 2)); then
+            gh issue edit "$NUMBER" -R "$REPO" --add-label ready-for-human --remove-label ready-for-agent >/dev/null
+            next="This is run $misses without a PR, so the issue is now \`ready-for-human\`."
+          else
+            next="The daily sweep will try once more."
+          fi
+          gh issue comment "$NUMBER" -R "$REPO" --body "$NO_PR_MARKER
+          @soodoh the implement run ended ($CLAUDE_OUTCOME) without a PR for \`$BRANCH\`: $RUN_URL. $next" >/dev/null
+          echo "::warning::No PR was opened for #$NUMBER (run $misses)."
 
   release:
     needs: [gate, implement]
