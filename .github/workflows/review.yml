@@ -16,6 +16,10 @@ on:
         description: Review rounds that may request changes before the PR goes to the owner.
         type: number
         default: 2
+      protected-paths:
+        description: Space-separated path prefixes whose changes always need the owner (the check fails with ready-for-human). Empty turns this off.
+        type: string
+        default: .github/
     secrets:
       AGENT_APP_PRIVATE_KEY:
         required: false
@@ -141,6 +145,7 @@ jobs:
           HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
           KIND: ${{ needs.gate.outputs.kind }}
           MAX_ROUNDS: ${{ inputs.max-rounds }}
+          PROTECTED_PATHS: ${{ inputs.protected-paths }}
           CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
           RESULT: ${{ steps.claude.outputs.structured_output }}
         run: |
