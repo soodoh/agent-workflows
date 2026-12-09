@@ -161,3 +161,4 @@ uvx zizmor .github/workflows .github/actions templates/agents.yml
 The scripts take their inputs from the environment and print `key=value` lines, so they can be dry-run against a real repo with your own `gh` login, for example `ACTOR=soodoh scripts/gate.sh issue implement soodoh/openfit 106` or `DRY_RUN=1 REPO=soodoh/openfit scripts/find-unblocked.sh`.
 
 Renovate bumps the pinned action SHAs and the tool versions in CI. When it bumps `anthropics/claude-code-action`, also update `claude-code-version` in [`smoke.yml`](.github/workflows/smoke.yml) to the CLI version that release installs.
+
