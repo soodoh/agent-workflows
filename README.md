@@ -69,7 +69,7 @@ All jobs that hold secrets declare `environment: {name: agents, deployment: fals
 
 The caller passes secrets with `secrets: inherit`; environment secrets resolve inside the called job because it declares the environment.
 
-Tailscale: the runner joins as an ephemeral node tagged `tag:gha-agent`, and the tailnet ACL lets that tag reach only the proxy. With `TS_AUDIENCE` set, the action authenticates with GitHub OIDC (`id-token: write`, granted by the caller template). Because the jobs run in the `agents` environment, the OIDC subject is `repo:soodoh/<repo>:environment:agents`; the federated identity in Tailscale must accept that subject. Either credential needs the writable `auth_keys` scope and the `tag:gha-agent` tag.
+Tailscale: the runner joins as an ephemeral node tagged `tag:gha-agent`, and the tailnet ACL lets that tag reach only the proxy. With `TS_AUDIENCE` set, the action authenticates with GitHub OIDC (`id-token: write`, granted by the caller template). Because the jobs run in the `agents` environment, the OIDC subject is `repo:soodoh@18269267/<repo>@<repo-id>:environment:agents` (the bootstrap turns on immutable subjects); the federated identity in Tailscale must accept that subject. Either credential needs the writable `auth_keys` scope and the `tag:gha-agent` tag.
 
 ### The Agent App
 
@@ -96,7 +96,7 @@ Commits are authored and committed as `<slug>[bot] <ID+<slug>[bot]@users.noreply
 scripts/bootstrap-repo.sh soodoh/<repo> [--setup-command CMD] [--ruleset] [--dry-run]
 ```
 
-The App ID, proxy URL and Tailscale client ID and audience default to the shared values; override them with `--agent-app-id`, `--proxy-url`, `--ts-client-id` and `--ts-audience`. One Tailscale federated identity, with subject `repo:soodoh/*:environment:agents`, serves every repo, so a new repo needs no Tailscale change. Adding a repo is: install the App on it, run the bootstrap, set `AGENT_APP_PRIVATE_KEY` and `AGENT_PROXY_API_KEY` in its `agents` environment, add `agents.yml` and CODEOWNERS, then run the bootstrap again with `--ruleset`.
+The App ID, proxy URL and Tailscale client ID and audience default to the shared values; override them with `--agent-app-id`, `--proxy-url`, `--ts-client-id` and `--ts-audience`. One Tailscale federated identity, with subject `repo:soodoh@18269267/*:environment:agents` (GitHub's immutable subject format, which the bootstrap turns on), serves every repo, so a new repo needs no Tailscale change. Adding a repo is: install the App on it, run the bootstrap, set `AGENT_APP_PRIVATE_KEY` and `AGENT_PROXY_API_KEY` in its `agents` environment, add `agents.yml` and CODEOWNERS, then run the bootstrap again with `--ruleset`.
 
 It also creates (or updates) an Actions policy named "Agents workflow events" that allows `pull_request_target` for `agents.yml` only. GitHub blocks that event on public repos by default, and the review needs it; other workflows keep the default.
 
