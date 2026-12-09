@@ -47,7 +47,7 @@ Reusable workflows call the composite actions as `soodoh/agent-workflows/.github
 2. Run the bootstrap script (below).
 3. Add the secrets to the `agents` environment.
 4. Copy [`templates/agents.yml`](templates/agents.yml) to `.github/workflows/agents.yml`. Check the CI workflow name under `on.workflow_run.workflows`.
-5. Add `.github/CODEOWNERS` with `.github/ @soodoh`, so changes to workflows need the owner's review.
+5. Add `.github/CODEOWNERS` with `.github/ @soodoh`, so changes to workflows need the owner's review. The review job also refuses to pass PRs that touch `.github/` (see "Merge gate").
 6. Run the bootstrap again with `--ruleset` once the App ID is known, so `agent-review` becomes a required check.
 7. Run `gh workflow run agents.yml -f task=smoke` and read the step summary.
 
@@ -106,6 +106,8 @@ It is idempotent. It creates missing labels (`agent-working`, `agent-waiting`, `
 ## Merge gate
 
 A PR author can't approve its own PR, and the single App both writes and reviews, so approval comes from a check run instead of a review. The review job posts its findings as a PR comment (`## Agent review: ...`) and creates the `agent-review` check run on the head SHA with `success`, `failure` (changes needed or a human decision), or `cancelled` (the session didn't finish). The ruleset requires that check from the App. A push creates a new SHA without the check, and `synchronize` runs the review again.
+
+A PR that changes `.github/` never passes on its own: the publish step turns a passing verdict into `failure` with `ready-for-human`, and the owner merges it after reading the change (the admin role bypasses the ruleset). This backs up the ruleset's code-owner rule, which doesn't reliably hold such PRs: with 0 required approvals and "require review from code owners", a probe PR authored by the sole code owner showed `CLEAN` (mergeable without review), while 1 required approval showed `BLOCKED`. Whether the rule holds a PR from a non-owner author such as the App is untested. Change the paths with the review workflow's `protected-paths` input.
 
 For agent PRs, a `failure` dispatches `fix` unless the PR already has 2 earlier `agent-review` failures from the App (counted across the PR's commits), in which case the PR and the issues it closes get `ready-for-human` and auto-merge is turned off. Renovate PRs are reviewed the same way: non-major updates with no breaking-change notes pass; majors and anything doubtful fail with `ready-for-human`. Renovate PRs never get `fix`.
 

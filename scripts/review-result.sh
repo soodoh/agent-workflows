@@ -9,6 +9,8 @@
 #   SUMMARY              one or two sentences for the check run
 #   BODY_FILE            markdown findings to post as the PR comment (optional)
 #   MAX_ROUNDS           change-request rounds before escalating (default 2)
+#   PROTECTED_PATHS      space-separated path prefixes that always need the owner
+#                        (default ".github/"; empty turns the check off)
 #   GH_TOKEN             Agent App token: pull_requests, issues, checks and actions write
 set -euo pipefail
 # shellcheck source=lib/common.sh
@@ -17,6 +19,25 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 require_env REPO PR HEAD_SHA KIND VERDICT
 MAX_ROUNDS="${MAX_ROUNDS:-2}"
 SUMMARY="${SUMMARY:-}"
+PROTECTED_PATHS="${PROTECTED_PATHS-.github/}"
+
+# A passing review can't merge changes to protected paths: the ruleset's
+# code-owner rule doesn't reliably hold them with 0 required approvals, so the
+# check fails and the owner merges after reading the change.
+if [[ "$VERDICT" == "pass" && -n "$PROTECTED_PATHS" ]]; then
+  files="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename')"
+  for prefix in $PROTECTED_PATHS; do
+    hit=""
+    while IFS= read -r file; do
+      if [[ "$file" == "$prefix"* ]]; then hit="$file" && break; fi
+    done <<<"$files"
+    if [[ -n "$hit" ]]; then
+      VERDICT=human
+      SUMMARY="Changes $prefix (e.g. $hit), which needs the owner. Review: ${SUMMARY:-passed}"
+      break
+    fi
+  done
+fi
 
 case "$VERDICT" in
   pass) conclusion=success title="Approved by agent review" ;;
