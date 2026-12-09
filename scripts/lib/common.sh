@@ -198,6 +198,8 @@ review_failures() {
 
 # ci_fix_attempts REPO PR: CI fix dispatches recorded on the PR as marker comments.
 CI_FIX_MARKER="<!-- agent:ci-fix -->"
+# Appended by the retro to each run-notes comment it reviewed.
+RETRO_MARKER="<!-- agent:retro-reviewed -->"
 ci_fix_attempts() {
   gh api --paginate "repos/$1/issues/$2/comments?per_page=100" \
     --jq ".[] | select(.user.login == \"$AGENT_BOT\" and (.body | contains(\"$CI_FIX_MARKER\"))) | .id" |
