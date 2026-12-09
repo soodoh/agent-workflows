@@ -74,11 +74,20 @@ is_renovate() { same_login "$1" "$RENOVATE_BOT"; }
 # is_trusted LOGIN: the owner or the Agent App.
 is_trusted() { is_owner "$1" || is_agent_bot "$1"; }
 
-# is_spec BODY: specs from /to-spec carry both headings.
+# is_spec BODY: a spec needs /to-tickets before anyone implements it. Specs
+# from /to-spec carry both `## Problem Statement` and `## User Stories`. Specs
+# written another way are recognised by an `## Out of Scope` or `## Non-Goals`
+# heading (any case, any suffix): specs list what they leave out, and tickets
+# from /to-tickets don't. A ticket that has one is sent to /to-tickets, which
+# asks the owner before publishing anything, so the mistake costs a reply
+# rather than one oversized implement run.
 is_spec() {
   local body="$1"
-  grep -qE '^##[[:space:]]+Problem Statement[[:space:]]*$' <<<"$body" &&
-    grep -qE '^##[[:space:]]+User Stories[[:space:]]*$' <<<"$body"
+  if grep -qE '^##[[:space:]]+Problem Statement[[:space:]]*$' <<<"$body" &&
+    grep -qE '^##[[:space:]]+User Stories[[:space:]]*$' <<<"$body"; then
+    return 0
+  fi
+  grep -qiE '^##[[:space:]]+(Out of Scope|Non-Goals)' <<<"$body"
 }
 
 # has_label LABELS_NEWLINE_LIST LABEL

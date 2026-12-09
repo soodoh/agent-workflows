@@ -89,7 +89,7 @@ gate_issue() {
       ;;
     to-tickets)
       has_label "$labels" "$LABEL_READY" || refuse "#$number is not '$LABEL_READY'"
-      is_spec "$body" || refuse "#$number is not a spec (no Problem Statement and User Stories)"
+      is_spec "$body" || refuse "#$number is not a spec (see is_spec in scripts/lib/common.sh)"
       check_labeler "$repo" "$number" "$author"
       out model "$MODEL_OPUS"
       ;;
