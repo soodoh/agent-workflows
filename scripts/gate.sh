@@ -133,8 +133,12 @@ gate_pr_review() {
     kind=agent
   elif is_renovate "$author"; then
     kind=renovate
+  elif same_login "$author" "$AGENT_OWNER"; then
+    # agent-review is a required check, so the owner's own PRs get a passing
+    # check without a model review.
+    kind=owner
   else
-    refuse "PR #$number is by $author, not $AGENT_BOT or $RENOVATE_BOT"
+    refuse "PR #$number is by $author, not $AGENT_BOT, $RENOVATE_BOT or $AGENT_OWNER"
   fi
   base="$(jq -r '.baseRefName' <<<"$json")"
   [[ "$base" =~ ^[A-Za-z0-9._/-]+$ ]] || refuse "PR #$number targets an unusual base branch: $base"
