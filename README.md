@@ -43,7 +43,7 @@ Reusable workflows call the composite actions as `soodoh/agent-workflows/.github
 
 ## Setting up a consumer repo
 
-1. Install the agent GitHub App (`friendly-neighborhood-agent`) on the repo (and on this repo, for retro issues).
+1. Install the agent GitHub App (`soodoh-agent`) on the repo (and on this repo, for retro issues).
 2. Run the bootstrap script (below).
 3. Add the secrets to the `agents` environment.
 4. Copy [`templates/agents.yml`](templates/agents.yml) to `.github/workflows/agents.yml`. Check the CI workflow name under `on.workflow_run.workflows`.
@@ -58,7 +58,7 @@ All jobs that hold secrets declare `environment: {name: agents, deployment: fals
 | Name | Kind | Where | Value |
 | --- | --- | --- | --- |
 | `AGENT_APP_ID` | variable | repo | Numeric App ID of the agent App |
-| `AGENT_BOT_LOGIN` | variable | repo | The App's bot login, `friendly-neighborhood-agent[bot]`. Rename the App, then update this |
+| `AGENT_BOT_LOGIN` | variable | repo | The App's bot login, `soodoh-agent[bot]`. Rename the App, then update this |
 | `AGENT_PROXY_BASE_URL` | variable | repo | `https://llm.ts.diloreto.com:9443` |
 | `TS_OAUTH_CLIENT_ID` | variable | repo | Tailscale OAuth client ID, or federated identity client ID |
 | `TS_AUDIENCE` | variable | repo | Workload identity audience. Set it to use GitHub OIDC; leave it unset to use the OAuth secret |
@@ -73,7 +73,7 @@ Tailscale: the runner joins as an ephemeral node tagged `tag:gha-agent`, and the
 
 ### The Agent App
 
-One App, `friendly-neighborhood-agent` (bot login `friendly-neighborhood-agent[bot]`, kept in `vars.AGENT_BOT_LOGIN`), with contents, issues, pull requests, workflows, actions and checks write; statuses and metadata read. Each job mints a token for the current repo with only what it needs:
+One App, `soodoh-agent` (bot login `soodoh-agent[bot]`, kept in `vars.AGENT_BOT_LOGIN`), with contents, issues, pull requests, workflows, actions and checks write; statuses and metadata read. Each job mints a token for the current repo with only what it needs:
 
 | Job | Token permissions |
 | --- | --- |

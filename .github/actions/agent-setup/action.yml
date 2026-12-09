@@ -72,10 +72,10 @@ outputs:
     description: The scoped installation token.
     value: ${{ steps.token.outputs.token }}
   app-slug:
-    description: The App's slug, e.g. friendly-neighborhood-agent (for allowed_bots).
+    description: The App's slug, e.g. soodoh-agent (for allowed_bots).
     value: ${{ steps.token.outputs.app-slug }}
   bot-name:
-    description: The App's bot login, e.g. friendly-neighborhood-agent[bot].
+    description: The App's bot login, e.g. soodoh-agent[bot].
     value: ${{ steps.identity.outputs.bot-name }}
   bot-id:
     description: The bot user's numeric ID.

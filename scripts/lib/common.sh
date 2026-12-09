@@ -7,7 +7,7 @@
 
 AGENT_OWNER="${AGENT_OWNER:-soodoh}"
 # The App bot login; repos set vars.AGENT_BOT_LOGIN, which the workflows pass in.
-AGENT_BOT="${AGENT_BOT:-friendly-neighborhood-agent[bot]}"
+AGENT_BOT="${AGENT_BOT:-soodoh-agent[bot]}"
 RENOVATE_BOT="${RENOVATE_BOT:-renovate[bot]}"
 
 # Labels the automation reads or writes.
