@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Append the agent's final message and run stats to the step summary, so a run
+# Print the agent's final message and run stats to the job log and the step
+# summary (the API can't read summaries), so a run
 # that stops early (a question, a refusal, a skipped step) shows why without
 # turning on full output in public logs. Only the model's final message is
 # printed, never tool output.
@@ -15,4 +16,4 @@ result="$(jq -s 'flatten | map(select(type == "object" and .type == "result")) |
   printf '\n### Final message\n\n'
   jq -r '.result // "(no final message)"' <<<"$result" | head -c 20000
   printf '\n'
-} >>"${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+} | if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then tee -a "$GITHUB_STEP_SUMMARY"; else cat; fi
