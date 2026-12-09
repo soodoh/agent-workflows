@@ -22,6 +22,9 @@ on:
       TS_OAUTH_SECRET:
         required: false
 
+env:
+  AGENT_BOT: ${{ vars.AGENT_BOT_LOGIN }}
+
 permissions: {}
 
 jobs:
@@ -82,7 +85,7 @@ jobs:
           github_token: ${{ steps.setup.outputs.token }}
           bot_id: ${{ steps.setup.outputs.bot-id }}
           bot_name: ${{ steps.setup.outputs.bot-name }}
-          allowed_bots: soodoh-agent
+          allowed_bots: ${{ steps.setup.outputs.app-slug }}
           classify_inline_comments: "false"
           prompt: |
             /retro Review the agent runs in ${{ github.repository }} from the last ${{ inputs.days }} days.
