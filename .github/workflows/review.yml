@@ -56,9 +56,38 @@ jobs:
           NUMBER: ${{ inputs.number }}
         run: gate.sh pr-review "$REPO" "$NUMBER"
 
+  owner-pass:
+    needs: gate
+    if: needs.gate.outputs.ok == 'true' && needs.gate.outputs.kind == 'owner'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: agents
+      deployment: false
+    permissions: {}
+    steps:
+      - name: Mint the check token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-checks: write
+      - name: Pass agent-review for the owner's PR
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
+        run: |
+          gh api -X POST "repos/$REPO/check-runs" \
+            -f name=agent-review -f head_sha="$HEAD_SHA" \
+            -f status=completed -f conclusion=success \
+            -f 'output[title]=Owner PR' \
+            -f 'output[summary]=Opened by the owner, so the agent does not review it.' >/dev/null
+
   review:
     needs: gate
-    if: needs.gate.outputs.ok == 'true'
+    if: needs.gate.outputs.ok == 'true' && needs.gate.outputs.kind != 'owner'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment:
