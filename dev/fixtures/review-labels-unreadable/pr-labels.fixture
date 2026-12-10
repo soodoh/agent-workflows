@@ -1,0 +1,4 @@
+match: pr view 7 -R soodoh/example --json labels --jq *
+exit: 1
+stderr: HTTP 502: bad gateway
+---

@@ -986,16 +986,24 @@ t_setup_failure_comments_when_the_comments_cannot_be_read() {
 
 # review-result.sh: a PR the owner holds gets the comment and the check run,
 # but no fix dispatch, label, auto-merge change or @-ping.
-# held_review_case DIR VERDICT: run the review on a PR held through fixture DIR.
+# held_review_case DIR VERDICT LABEL SKIPPED [PATHS_DIR]: run the review with
+# VERDICT on a PR held through fixture DIR (its LABEL), with the changed files
+# from fixture PATHS_DIR if given. SKIPPED is the verdict the follow-up is
+# skipped for (it differs from VERDICT for a pass the protected-paths check
+# turns into human), or empty for a verdict that never reads the labels.
 held_review_case() {
-  fixtures "$1" review-result
+  fixtures "$1" ${5:+"$5"} review-result
   printf 'Finding.\n' >"$CASE_DIR/body.md"
   run scripts/review-result.sh "${review_env[@]}" VERDICT="$2" BODY_FILE="$CASE_DIR/body.md" \
     AGENT_DISPATCH_WORKFLOW=agents.yml
   expect_status 0
   expect_call 'pr comment 7 -R soodoh/example --body-file *'
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *'
-  expect_stderr "PR #7: no follow-up for the $2 verdict, labelled $3 and waiting on the owner"
+  if [[ -n "$4" ]]; then
+    expect_stderr "PR #7: no follow-up for the $4 verdict, labelled $3 and waiting on the owner"
+  else
+    expect_no_call 'pr view *'
+  fi
   expect_no_call 'workflow run *'
   expect_no_call 'pr edit *'
   expect_no_call 'pr merge *'
@@ -1005,30 +1013,51 @@ held_review_case() {
 }
 
 t_review_changes_on_ready_for_human_pr_gets_no_follow_up() {
-  held_review_case review-held changes ready-for-human
+  held_review_case review-held changes ready-for-human changes
 }
 
 t_review_human_on_ready_for_human_pr_gets_no_follow_up() {
-  held_review_case review-held human ready-for-human
+  held_review_case review-held human ready-for-human human
 }
 
 t_review_changes_on_agent_waiting_pr_gets_no_follow_up() {
-  held_review_case review-held-waiting changes agent-waiting
+  held_review_case review-held-waiting changes agent-waiting changes
 }
 
 t_review_human_on_agent_waiting_pr_gets_no_follow_up() {
-  held_review_case review-held-waiting human agent-waiting
+  held_review_case review-held-waiting human agent-waiting human
 }
 
 # A pass that the protected-paths check turns into human is a human verdict.
-t_review_protected_path_pass_on_held_pr_gets_no_follow_up() {
-  fixtures review-held review-protected-path review-result
-  run scripts/review-result.sh "${review_env[@]}" VERDICT=pass
-  expect_status 0
+t_review_protected_path_pass_on_ready_for_human_pr_gets_no_follow_up() {
+  held_review_case review-held pass ready-for-human human review-protected-path
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Needs a human decision"*'
-  expect_stderr 'PR #7: no follow-up for the human verdict, labelled ready-for-human and waiting on the owner'
-  expect_no_call 'pr edit *'
-  expect_no_call 'pr comment *'
+}
+
+t_review_protected_path_pass_on_agent_waiting_pr_gets_no_follow_up() {
+  held_review_case review-held-waiting pass agent-waiting human review-protected-path
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Needs a human decision"*'
+}
+
+# A plain pass has no follow-up to skip: the comment and check run are posted.
+t_review_pass_on_ready_for_human_pr_posts_comment_and_check() {
+  held_review_case review-held pass ready-for-human "" review-no-protected-path
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Approved by agent review"*'
+}
+
+t_review_pass_on_agent_waiting_pr_posts_comment_and_check() {
+  held_review_case review-held-waiting pass agent-waiting "" review-no-protected-path
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Approved by agent review"*'
+}
+
+# If the labels can't be read, the verdict is already published: warn, then
+# follow up as before the hold rule.
+t_review_unreadable_labels_warns_and_dispatches_fix() {
+  fixtures review-labels-unreadable review-changes-dispatch review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  expect_stderr '::warning::could not read the labels of PR #7; not checking whether the owner holds it'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
 }
 
 t_review_pass_and_error_do_not_read_labels() {
@@ -1053,11 +1082,14 @@ t_review_changes_on_unheld_pr_dispatches_fix() {
 }
 
 # gate.sh pr-fix: a PR the owner holds is fixed only for reason=owner.
-# gate_case DIR REASON: print the gate output for PR 7 through fixture DIR.
+# gate_case DIR REASON: run `gate.sh pr-fix` on PR 7 through fixture DIR, with
+# REASON in the environment (left out when empty, so it is truly unset). The
+# gate's output is in $CASE_DIR/stdout.
 gate_case() {
   fixtures "$1" gate-pr-fix
   script_args=(pr-fix soodoh/example 7)
-  run scripts/gate.sh REASON="$2"
+  run scripts/gate.sh ${2:+REASON="$2"}
+  script_args=()
 }
 
 t_gate_pr_fix_refuses_held_pr_unless_owner() {
