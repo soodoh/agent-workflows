@@ -10,8 +10,7 @@ name: router
 # against the caller repo. Each stage call passes secrets: inherit again;
 # inheritance doesn't skip a level.
 #
-# Nesting is caller -> router -> stage (3 of GitHub's 10 levels), and the tree
-# calls 12 unique reusable workflows (this one plus 11 stages) of the 20 allowed.
+# Nesting is caller -> router -> stage; README.md ("Routing") has the limits.
 # No concurrency here: the stages set their own groups with explicit names
 # (retro.yml at workflow level, the rest per job), and the caller sets none.
 
