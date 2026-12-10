@@ -28,7 +28,6 @@ fi
 # The agent-detection variables of gh 2.106 (strings in the binary).
 exec env \
   -u AI_AGENT \
-  -u AMP_CURRENT_THREAD_ID \
   -u AUGMENT_AGENT \
   -u CLAUDECODE \
   -u CLAUDE_CODE \
@@ -37,6 +36,7 @@ exec env \
   -u CODEX_THREAD_ID \
   -u COPILOT_CLI \
   -u CURSOR_AGENT \
+  -u CURSOR_EXTENSION_HOST_ROLE \
   -u CURSOR_TRACE_ID \
   -u GEMINI_CLI \
   -u GOOSE_PROVIDER \
