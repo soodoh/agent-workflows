@@ -1,6 +1,7 @@
 name: implement
 
-# Implement one ready-for-agent issue with /implement and open an auto-merging PR.
+# Implement one ready-for-agent issue with /implement and open a PR, auto-merging
+# unless the caller turns that off (agent-workflows itself: the owner merges).
 
 on:
   workflow_call:
@@ -17,6 +18,10 @@ on:
         description: Dependency install command. Empty uses vars.AGENT_SETUP_COMMAND, then bun install --frozen-lockfile. "none" skips it.
         type: string
         default: ""
+      auto-merge:
+        description: Turn on auto-merge for the PR. Off leaves every PR for the owner to merge or close.
+        type: boolean
+        default: true
     secrets:
       AGENT_APP_PRIVATE_KEY:
         required: false
@@ -120,7 +125,7 @@ jobs:
             When the work is committed and reviewed:
             1. Run `git fetch origin main`. If main has moved, rebase onto `origin/main`, resolve conflicts (follow the repo's AGENTS.md for anything numbered, such as migrations) and run the checks again. Then push: `git push origin HEAD`.
             2. Open a PR against main with `gh pr create`. Use a Conventional Commit title and put `Closes #${{ needs.gate.outputs.number }}` in the body. If the agent brief has a **Decision** heading, copy that decision and its evidence into the body, so the owner can review it after merge.
-            3. Turn on auto-merge: `gh pr merge --auto --squash`.
+            3. ${{ inputs.auto-merge && 'Turn on auto-merge: `gh pr merge --auto --squash`.' || 'Leave the PR for the owner to merge or close: do not turn on auto-merge.' }}
             4. Don't close the issue yourself; the PR closes it when it merges.
             5. Post your run notes on issue #${{ needs.gate.outputs.number }}.
           claude_args: >-
@@ -143,13 +148,18 @@ jobs:
           NUMBER: ${{ needs.gate.outputs.number }}
           BRANCH: ${{ needs.gate.outputs.branch }}
           CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
+          AUTO_MERGE: ${{ inputs.auto-merge }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           # shellcheck source=/dev/null
           source "$AGENT_WORKFLOWS_DIR/scripts/lib/common.sh"
           pr="$(gh pr list -R "$REPO" --state open --head "$BRANCH" --json number --jq '.[0].number // empty')"
           if [[ -n "$pr" ]]; then
-            gh pr merge "$pr" -R "$REPO" --auto --squash || echo "::warning::Could not enable auto-merge on #$pr. Is auto-merge allowed in the repo settings?"
+            if [[ "$AUTO_MERGE" == "true" ]]; then
+              gh pr merge "$pr" -R "$REPO" --auto --squash || echo "::warning::Could not enable auto-merge on #$pr. Is auto-merge allowed in the repo settings?"
+            else
+              gh pr merge "$pr" -R "$REPO" --disable-auto >/dev/null 2>&1 || true
+            fi
             echo "Opened PR #$pr for issue #$NUMBER." >>"$GITHUB_STEP_SUMMARY"
             exit 0
           fi
