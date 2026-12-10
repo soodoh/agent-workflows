@@ -23,6 +23,9 @@ LABEL_MAP="wayfinder:map"
 MODEL_OPUS="claude-opus-5-5"
 MODEL_SONNET="claude-sonnet-5-5"
 
+# The runner image's rootful Docker socket, which drop-root.sh makes root-only.
+ROOTFUL_DOCKER_SOCKET="unix:///var/run/docker.sock"
+
 log() { printf '%s\n' "$*" >&2; }
 die() { printf '::error::%s\n' "$*" >&2; exit 1; }
 notice() { printf '::notice::%s\n' "$*" >&2; }
@@ -40,6 +43,24 @@ out() {
     fi
   fi
   printf '%s=%s\n' "$key" "$value"
+}
+
+# api_curl TOKEN METHOD URL OUTFILE [CURL_ARG...]: call the GitHub REST API
+# with TOKEN as the bearer token, write the response body to OUTFILE and print
+# the HTTP status. The URL and token go through a curl config on stdin, so the
+# token is never in argv. Returns curl's exit status; callers treat a failure
+# as status 000.
+api_curl() {
+  local token="$1" method="$2" url="$3" outfile="$4"
+  shift 4
+  curl -q -sS -o "$outfile" -w '%{http_code}' --max-time 30 -X "$method" "$@" -K - <<EOF
+url = "$url"
+header = "Authorization: Bearer $token"
+header = "Accept: application/vnd.github+json"
+header = "X-GitHub-Api-Version: 2022-11-28"
+header = "Content-Type: application/json"
+header = "User-Agent: agent-workflows"
+EOF
 }
 
 # summary TEXT: append a line to the step summary when available.

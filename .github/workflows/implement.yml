@@ -192,6 +192,13 @@ jobs:
           @soodoh the implement run ended ($CLAUDE_OUTCOME) without a PR for \`$BRANCH\`: $RUN_URL. $next" >/dev/null
           echo "::warning::No PR was opened for #$NUMBER (run $misses)."
 
+      # Last step: the token is useless once the job ends.
+      - name: Revoke the App token
+        if: always()
+        uses: soodoh/agent-workflows/.github/actions/revoke-token@main
+        with:
+          token: ${{ steps.setup.outputs.token }}
+
   release:
     needs: [gate, implement]
     if: always() && needs.gate.outputs.ok == 'true'

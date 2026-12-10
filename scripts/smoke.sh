@@ -10,6 +10,8 @@
 #   MODEL_SKILL         a model-invocable shared skill, e.g. codebase-design
 #   MANUAL_SKILL        a disable-model-invocation skill, e.g. wait-what
 #   MARKER              text from MANUAL_SKILL's body that shows it loaded
+#   DOCKER_HOST         rootless Docker socket that agent-setup exports
+#                       (rootless-docker.sh); unset fails the Docker checks
 set -uo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -84,6 +86,48 @@ if [[ -n "$session" && -n "$transcript" ]] &&
   pass "/$MANUAL_SKILL loaded its skill body when invoked by slash command"
 else
   fail "/$MANUAL_SKILL did not load (session ${session:-none}, transcript ${transcript:-missing})"
+fi
+
+# 6. The session has no root, so it can't read the runner worker's memory,
+#    which holds the job's secrets (agent-setup's drop-root.sh). It has
+#    rootless Docker instead (rootless-docker.sh): docker run and docker build
+#    work, the rootful socket doesn't, and rootlesskit stays the only way into
+#    a user namespace (unshare -Ur fails). The worker check below runs after
+#    the containers.
+if sudo -n true 2>/dev/null; then fail "sudo -n true succeeds"; else pass "sudo -n true fails"; fi
+if timeout 20 docker -H "$ROOTFUL_DOCKER_SOCKET" ps >/dev/null 2>&1; then
+  fail "docker ps on the rootful socket succeeds"
+else
+  pass "docker ps on the rootful socket fails"
+fi
+if unshare -Ur true 2>/dev/null; then fail "unshare -Ur succeeds"; else pass "unshare -Ur fails"; fi
+# busybox 1.37.0, pinned by its multi-arch index digest.
+image="busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+if [[ -z "${DOCKER_HOST:-}" ]]; then
+  fail "DOCKER_HOST is not set; rootless Docker did not start (see the agent-setup step log)"
+else
+  if timeout 180 docker run --rm "$image" true >/dev/null 2>&1; then
+    pass "docker run works on rootless Docker ($DOCKER_HOST)"
+  else
+    fail "docker run fails on rootless Docker ($DOCKER_HOST)"
+  fi
+  if printf 'FROM %s\nRUN true\n' "$image" | timeout 180 docker build -q - >/dev/null 2>&1; then
+    pass "docker build works on rootless Docker"
+  else
+    fail "docker build fails on rootless Docker"
+  fi
+fi
+worker="$(pgrep -f 'Runner.Worker' | head -n 1)"
+if [[ -z "$worker" ]]; then
+  fail "no Runner.Worker process found"
+# Opening mem is the access check (reading offset 0 always fails: it is
+# unmapped). What it tests is kernel.yama.ptrace_scope >= 1, which keeps the
+# session out of its ancestor's memory; drop-root.sh makes sure of that, and
+# root (sudo or the rootful Docker daemon) is what could get around it.
+elif (exec 3<"/proc/$worker/mem") 2>/dev/null; then
+  fail "the runner worker's memory (/proc/$worker/mem) is readable"
+else
+  pass "the runner worker's memory is not readable"
 fi
 
 rm -f "$stream" "$stream2"

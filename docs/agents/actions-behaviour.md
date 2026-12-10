@@ -93,3 +93,29 @@ openfit's visual suites pass under the rootless daemon, so it renders the same p
 - [Probe run 48494304581](https://github.com/soodoh/agent-workflows/actions/runs/48494304581) (each AppArmor option; session fix: rootlesskit at `/usr/bin/rootlesskit`; why the `/etc` and `/usr/local/bin` writes succeed; visual suites).
 - [PR #168 body](https://github.com/soodoh/agent-workflows/pull/168), the Evidence section.
 - openfit [CI run 48489760758](https://github.com/soodoh/openfit/actions/runs/48489760758) (`Visual / components`, `Visual / app` at `2289084`).
+
+**Shipped scripts.** The scripts PR #114 ships, `drop-root.sh` (which installs the extras) and then `rootless-docker.sh`, ran in that PR's fix session on `ubuntu-26.04` image 20261207.23.1, kernel 7.0.0-1024-azure, Docker 29.4.2. The install took 0.3s and the daemon answered in under 1s, with the systemd cgroup driver and the `rootless` security option. Then, as `runner`: `sudo -n true`, `docker -H unix:///var/run/docker.sock ps` and `unshare -Ur true` failed, `rootlesskit true` worked, `docker run` and `docker build` on a pinned `busybox` worked, and the runner worker's `/proc/<pid>/mem` could not be opened. Evidence: [fix run 48499063039](https://github.com/soodoh/agent-workflows/actions/runs/48499063039) and its run notes on PR #114.
+
+## `$GITHUB_ENV` reaches post steps, and root is removable mid-job
+
+**Fact.**
+
+| Check | Result |
+| --- | --- |
+| `LD_PRELOAD` written to `$GITHUB_ENV` in a step, then a node action's post step (`actions/checkout`) | the library loads into the post step's `node` (`/opt/runner-cache/externals/node24/bin/node`) and every process it starts. The runner only refuses `NODE_OPTIONS` |
+| A composite action whose first step sets an output and whose second step fails | the caller's `if: always()` step still reads the output; the composite's outcome is `failure` |
+| Before the drop: root (`sudo dd`) reads a mapped page of `/proc/<Runner.Worker pid>/mem` | succeeds: with root, a step can read the worker's memory |
+| Before the drop: `runner` opens `/proc/<Runner.Worker pid>/mem` | fails (`ptrace_scope` 1; the worker is the step's ancestor) |
+| After `scripts/drop-root.sh`: `sudo -n true` | fails, in that step and in later steps |
+| `docker ps` (the user keeps GID 112, `docker`) | fails: the daemon is stopped and the socket is `root:root 600` |
+| reading a mapped page of `/proc/<Runner.Worker pid>/mem`, as `runner` or through `sudo -n` | fails. Test the `open`: reading offset 0 always fails, because address 0 is unmapped |
+| reading `/proc/<Runner.Worker pid>/environ` | succeeds: Yama only blocks attach-mode access. It held the image's environment, with no variable named like a key, secret, token or password |
+| `systemd-run --wait true`, `pkexec true`, `su -c true` | fail |
+| `sudo apt-get install` in a step before the drop | succeeds |
+
+**Conditions.** `ubuntu-latest` hosted runner, runner 2.338.2, `on: push` to a throwaway `agent/43-probe` branch (since deleted), `permissions: {}`, no secrets. `runner` had `NOPASSWD:ALL` in `/etc/sudoers.d/runner`, and `/etc/sudoers.d/90-cloud-init-users` granted it to `packer`; `drop-root.sh` removed both, since it deletes every drop-in with a `NOPASSWD` rule, whoever it names.
+
+**Evidence.**
+- [Probe run 48472942569](https://github.com/soodoh/agent-workflows/actions/runs/48472942569) (jobs `ld-preload`, `composite-output`, `drop-root`).
+- [Probe run 48473562528](https://github.com/soodoh/agent-workflows/actions/runs/48473562528) (worker memory before and after the drop, sudoers contents).
+- [PR #114 body](https://github.com/soodoh/agent-workflows/pull/114), the Evidence section.

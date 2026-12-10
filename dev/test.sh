@@ -1172,6 +1172,115 @@ t_gate_pr_fix_allows_unheld_pr_for_any_reason() {
   done
 }
 
+## scripts/app-token.sh and scripts/revoke-token.sh, against a stub curl
+
+# stub_curl: put a curl in the case's bin that logs its argv (ARGV line), the
+# URL and Authorization header from its -K config on stdin, and any
+# --data-binary body to $CASE_DIR/curl.log. It answers the installation
+# lookup (200), the token request (201, token ghs_STUBTOKEN) and the token
+# revocation (HTTP $STUB_CURL_CODE, default 204), and fails anything else.
+stub_curl() {
+  cat >"$CASE_DIR/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+log="${STUB_CURL_LOG:?}"
+printf 'ARGV %s\n' "$*" >>"$log"
+out=/dev/null data=""
+while (($#)); do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    --data-binary) data="$2"; shift ;;
+  esac
+  shift
+done
+cfg="$(cat)"
+url="$(sed -n 's/^url = "\(.*\)"$/\1/p' <<<"$cfg")"
+printf 'URL %s\n' "$url" >>"$log"
+sed -n 's/^header = "\(Authorization: .*\)"$/AUTH \1/p' <<<"$cfg" >>"$log"
+[[ -z "$data" ]] || printf 'DATA %s\n' "$data" >>"$log"
+case "$url" in
+  */installation/token) code="${STUB_CURL_CODE:-204}" body="" ;;
+  */repos/*/installation) code=200 body='{"id":42,"app_slug":"stub-agent"}' ;;
+  */app/installations/42/access_tokens) code=201 body='{"token":"ghs_STUBTOKEN","expires_at":"2026-01-01T00:00:00Z"}' ;;
+  *) echo "stub curl: unexpected URL $url" >&2; exit 7 ;;
+esac
+printf '%s' "$body" >"$out"
+printf '%s' "$code"
+STUB
+  chmod +x "$CASE_DIR/bin/curl"
+}
+
+# app_key: a throwaway RSA key for app-token.sh to sign with.
+app_key() { openssl genrsa 2048 2>/dev/null; }
+
+t_app_token_mints_a_scoped_token() {
+  stub_curl
+  run scripts/app-token.sh APP_ID=123 APP_KEY="$(app_key)" GITHUB_REPOSITORY=soodoh/example \
+    REPOSITORIES="other, example" PERMISSIONS="contents=write issues= pull-requests=read" \
+    GITHUB_OUTPUT="$CASE_DIR/output" STUB_CURL_LOG="$CASE_DIR/curl.log"
+  expect_status 0
+  has_line "$CASE_DIR/curl.log" 'URL https://api.github.com/repos/soodoh/example/installation' ||
+    fail "no installation lookup"
+  has_line "$CASE_DIR/curl.log" 'DATA {"repositories":["example","other"],"permissions":{"contents":"write","pull_requests":"read"}}' ||
+    fail "the token request is not scoped to the repositories and permissions"
+  has_line "$CASE_DIR/curl.log" 'AUTH Authorization: Bearer *.*.*' || fail "no JWT in the curl config"
+  [[ "$(cat "$CASE_DIR/output" 2>/dev/null)" == $'token=ghs_STUBTOKEN\napp-slug=stub-agent' ]] ||
+    fail "GITHUB_OUTPUT is not exactly token and app-slug: $(cat "$CASE_DIR/output" 2>/dev/null)"
+  has_line "$CASE_DIR/stdout" '::add-mask::ghs_STUBTOKEN' || fail "the token is not masked"
+  if grep -v '^::add-mask::' "$CASE_DIR/stdout" | grep -q 'ghs_STUBTOKEN'; then fail "the token reached stdout"; fi
+  if grep '^ARGV ' "$CASE_DIR/curl.log" | grep -q 'Bearer'; then fail "a credential is in curl's argv"; fi
+}
+
+t_app_token_refuses_unscoped_and_admin_permissions() {
+  local pair
+  stub_curl
+  for pair in "contents= issues=|::error::PERMISSIONS is empty; *" \
+    "contents=admin|::error::bad permission 'contents=admin'; *"; do
+    run scripts/app-token.sh APP_ID=123 APP_KEY="$(app_key)" GITHUB_REPOSITORY=soodoh/example \
+      PERMISSIONS="${pair%%|*}" GITHUB_OUTPUT="$CASE_DIR/output" STUB_CURL_LOG="$CASE_DIR/curl.log"
+    expect_status 1
+    expect_stderr "${pair#*|}"
+  done
+  [[ ! -s "$CASE_DIR/curl.log" ]] || fail "curl ran before the permissions were checked"
+}
+
+t_revoke_token_handles_each_status() {
+  local code
+  stub_curl
+  for code in 204:"Revoked the App token." 401:"The App token was already revoked or expired." \
+    500:"::warning::Could not revoke the App token (HTTP 500); it expires within the hour."; do
+    run scripts/revoke-token.sh TOKEN=ghs_STUBTOKEN STUB_CURL_CODE="${code%%:*}" STUB_CURL_LOG="$CASE_DIR/curl.log"
+    expect_status 0
+    expect_stderr "${code#*:}"
+  done
+  has_line "$CASE_DIR/curl.log" 'ARGV *-X DELETE*' || fail "no DELETE"
+  has_line "$CASE_DIR/curl.log" 'AUTH Authorization: Bearer ghs_STUBTOKEN' || fail "the token is not in the curl config"
+  if grep '^ARGV ' "$CASE_DIR/curl.log" | grep -q 'ghs_STUBTOKEN'; then fail "the token is in curl's argv"; fi
+  run scripts/revoke-token.sh TOKEN= STUB_CURL_LOG="$CASE_DIR/empty.log"
+  expect_status 0
+  expect_stderr "No token to revoke."
+  [[ ! -e "$CASE_DIR/empty.log" ]] || fail "curl ran for an empty token"
+}
+
+## scripts/drop-root.sh
+
+# Off a GitHub-hosted runner it must stop before any sudo call: it would delete
+# the machine's own passwordless sudo rules.
+t_drop_root_refuses_to_run_off_a_hosted_runner() {
+  local env_args
+  cat >"$CASE_DIR/bin/sudo" <<'STUB'
+#!/usr/bin/env bash
+echo "sudo $*" >>"$STUB_SUDO_LOG"
+STUB
+  chmod +x "$CASE_DIR/bin/sudo"
+  for env_args in "" "GITHUB_ACTIONS=true" "GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=self-hosted"; do
+    # shellcheck disable=SC2086 # split into NAME=VALUE words on purpose
+    run scripts/drop-root.sh $env_args STUB_SUDO_LOG="$CASE_DIR/sudo.log"
+    expect_status 1
+    expect_stderr '::error::drop-root.sh runs only on GitHub-hosted runners; *'
+  done
+  [[ ! -e "$CASE_DIR/sudo.log" ]] || fail "sudo ran: $(cat "$CASE_DIR/sudo.log")"
+}
+
 if (($#)); then
   cases=("$@")
 else

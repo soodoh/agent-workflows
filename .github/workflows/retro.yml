@@ -67,14 +67,16 @@ jobs:
     steps:
       - uses: soodoh/agent-workflows/.github/actions/tools@main
 
+      # Minted in a run step with the same script as agent-setup: this job runs
+      # a session, and actions/create-github-app-token's post step would get
+      # the private key again after it.
       - name: Mint a read token
         id: read-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ vars.AGENT_APP_ID }}
-          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
-          permission-issues: read
-          permission-pull-requests: read
+        env:
+          APP_ID: ${{ vars.AGENT_APP_ID }}
+          APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          PERMISSIONS: issues=read pull-requests=read
+        run: app-token.sh
 
       - name: Check whether a retro is due
         id: due
@@ -174,11 +176,23 @@ jobs:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: '"$AGENT_WORKFLOWS_DIR/scripts/session-summary.sh"'
 
+      # Last steps: the tokens are useless once the job ends.
+      - name: Revoke the App token
+        if: always()
+        uses: soodoh/agent-workflows/.github/actions/revoke-token@main
+        with:
+          token: ${{ steps.setup.outputs.token }}
+
+      - name: Revoke the read token
+        if: always()
+        uses: soodoh/agent-workflows/.github/actions/revoke-token@main
+        with:
+          token: ${{ steps.read-token.outputs.token }}
+
   # The session's token can't edit comments. This job holds the write token and
   # runs apart from the session: the session's Bash can write $GITHUB_ENV and
-  # $GITHUB_PATH, which would reach any later step in its own job, including
-  # the one that holds the App private key. It runs only after a due retro
-  # succeeded.
+  # $GITHUB_PATH, which would reach any later step in its own job. It runs only
+  # after a due retro succeeded.
   mark:
     needs: retro
     if: needs.retro.result == 'success' && needs.retro.outputs.run == 'true'

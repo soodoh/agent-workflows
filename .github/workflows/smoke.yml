@@ -2,8 +2,8 @@ name: smoke
 
 # Check the whole agent path in a consumer repo without touching issues or PRs:
 # App token, tailnet, proxy, model lock, the shared skills agent-setup links
-# into ~/.claude/skills, and one slash-command run through claude-code-action.
-# Results go to the step summary.
+# into ~/.claude/skills, no root, rootless Docker, one slash-command run through
+# claude-code-action, and the token's revocation. Results go to the step summary.
 
 on:
   workflow_call:
@@ -139,3 +139,21 @@ jobs:
             echo "- FAIL: claude-code-action ($OUTCOME, /$MANUAL_SKILL body loaded: $loaded) replied: ${result:-nothing}" >>"$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+
+      - name: Revoke the App token
+        if: always()
+        uses: soodoh/agent-workflows/.github/actions/revoke-token@main
+        with:
+          token: ${{ steps.setup.outputs.token }}
+
+      - name: Check that the token is revoked
+        if: always() && steps.setup.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.setup.outputs.token }}
+        run: |
+          err="$(gh api /installation/repositories 2>&1 >/dev/null)" || true
+          if [[ "$err" != *"HTTP 401"* ]]; then
+            echo "- FAIL: the App token did not return 401 after the revoke step: ${err:-it still works}" >>"$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "- PASS: the App token returns 401 after the revoke step" >>"$GITHUB_STEP_SUMMARY"
