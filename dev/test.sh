@@ -952,7 +952,7 @@ carry_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 carry_env=(REPO=soodoh/example "HEAD_SHA=$carry_head" "FROM=$carry_from")
 
 # expect_stdout_only_key_values: every stdout line is a key=value line, so
-# nothing else (such as gh's response body) can break the step's outputs.
+# stdout follows the scripts' key=value convention (README, Dry runs).
 expect_stdout_only_key_values() {
   local bad
   bad="$(grep -vE '^[a-z_]+=' "$CASE_DIR/stdout" || true)"
@@ -982,7 +982,8 @@ t_carry_publish_posts_the_carried_check_run() {
     fail "carry not reported in the step summary"
 }
 
-# gh prints the new check run's URL; it must not reach the step's outputs.
+# gh prints the new check run's URL; it must not reach stdout, which holds only
+# key=value lines (README, Dry runs).
 t_carry_publish_stdout_holds_only_key_value_lines() {
   fixtures carry-publish-success carry-publish-post
   script_args=(publish)
