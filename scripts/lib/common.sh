@@ -77,7 +77,7 @@ require_env() {
   done
 }
 
-# lower TEXT (portable to bash 3.2, which lacks ${x,,})
+# lower TEXT (portable to bash 3.2, which lacks the case-changing expansions)
 lower() { tr '[:upper:]' '[:lower:]' <<<"$1"; }
 
 # same_login A B: GitHub logins are case-insensitive.

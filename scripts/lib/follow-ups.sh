@@ -46,11 +46,12 @@ file_follow_ups() {
     return 0
   fi
 
-  # Normalized titles already handled in this review. The keys are model output,
-  # so they are only ever used as quoted array subscripts, and the "k:" prefix
-  # keeps a title like "@" from meaning "all elements".
-  local -A seen=()
-  local i title norm body url created=0
+  # Normalized titles already handled in this review. An indexed array scanned
+  # linearly (bash 3.2 has no associative arrays; the lists are small). The
+  # titles are model output, so they are only ever compared as quoted strings:
+  # never subscripts, eval or patterns.
+  local -a seen=()
+  local i j title norm body url created=0 dup
   for ((i = 0; i < count; i++)); do
     title="$(jq -r --argjson i "$i" '.[$i] | if (.title | type) == "string" then .title else "" end' "$file")"
     body="$(jq -r --argjson i "$i" '.[$i] | if (.body | type) == "string" then .body else "" end' "$file")"
@@ -66,8 +67,16 @@ file_follow_ups() {
     fi
 
     # Same title earlier in this review: it is already listed.
-    [[ -z "${seen["k:$norm"]-}" ]] || continue
-    seen["k:$norm"]=1
+    # ${seen[@]+...} expands an empty array safely under set -u on bash 3.2.
+    dup=0
+    for j in ${seen[@]+"${seen[@]}"}; do
+      if [[ "$j" == "$norm" ]]; then
+        dup=1
+        break
+      fi
+    done
+    ((dup == 0)) || continue
+    seen+=("$norm")
 
     # Already open in the repo.
     url="$(jq -r --arg t "$norm" \
