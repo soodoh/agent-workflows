@@ -113,7 +113,7 @@ jobs:
             - Before you write the brief, run `git fetch origin` and read code and history from `origin/<default branch>`, because the checkout may be behind. Judge whether a blocker or related PR has merged with `gh pr view`, not from the local log.
             - Otherwise apply `needs-info` (triage notes with specific questions for the reporter) or `ready-for-human` (with the reason).
             - Don't close issues or apply `wontfix`; recommend it in your comment and apply `ready-for-human`.
-            - Read `.out-of-scope/` only if it exists (run `test -d .out-of-scope` as its own command, not chained with others). When you recommend `wontfix` for a rejected enhancement, put the proposed `.out-of-scope/<concept>.md` text, in the format from `OUT-OF-SCOPE.md`, in your comment so the owner can commit it.
+            - Check whether `.out-of-scope/` exists by running `test -d .out-of-scope && echo present || echo absent` as its own Bash call, not chained with other commands (the `&&` and `||` inside it are fine: it always prints its answer and exits 0). Read `.out-of-scope/` only if it prints `present`. When you recommend `wontfix` for a rejected enhancement, put the proposed `.out-of-scope/<concept>.md` text, in the format from `OUT-OF-SCOPE.md`, in your comment so the owner can commit it.
             - Don't commit, push, or edit files. Put proposed glossary or ADR changes in your comment.
             - If you need the owner's input before you can decide, follow the unattended rules for asking.
             - Remove `needs-triage` when you apply another state label.
