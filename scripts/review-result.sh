@@ -2,10 +2,12 @@
 # Publish a review verdict: a PR comment, the agent-review check run on the
 # head SHA, then the next step (dispatch fix, hand the PR to the owner, or file
 # an upgrade issue for a Renovate PR). A PR labelled ready-for-human or
-# agent-waiting gets the comment and check run only: no fix, no label, no
-# @-mention (a Renovate upgrade issue is still filed), except that a human
-# verdict still turns auto-merge off. On an agent PR's terminal review it
-# also files the review's follow_ups as needs-triage issues, before the check run.
+# agent-waiting gets the comment and check run, but no fix, no label and no
+# @-mention (a Renovate upgrade issue is still filed). A verdict that would
+# escalate on any other PR (human; changes on a non-agent PR or at MAX_ROUNDS)
+# still turns auto-merge off there, so a passing review can't merge a PR the
+# owner hasn't answered. On an agent PR's terminal review it also files the
+# review's follow_ups as needs-triage issues, before the check run, held or not.
 #
 # Environment:
 #   REPO, PR, HEAD_SHA   the pull request and the commit that was reviewed
@@ -26,8 +28,9 @@
 #                        work from the review (optional; empty or unset files nothing).
 #                        Agent PRs only: each becomes a needs-triage issue, linked
 #                        from the review comment. Filed only on a terminal review:
-#                        pass, human, or changes that escalates instead of dispatching
-#                        fix. See lib/follow-ups.sh.
+#                        pass, human, or changes at MAX_ROUNDS (a changes round
+#                        below it files nothing, whether it dispatches fix or the
+#                        PR is held). See lib/follow-ups.sh.
 #   GH_TOKEN             Agent App token: pull_requests, issues, checks and actions write
 set -euo pipefail
 # shellcheck source=lib/common.sh
@@ -142,7 +145,7 @@ if [[ -n "${FOLLOW_UPS_FILE:-}" && -s "$FOLLOW_UPS_FILE" ]]; then
     # Renovate review reads upstream release notes, which are untrusted.
     notice "ignoring review follow-ups on a $KIND PR; only agent PRs file issues"
   elif ((!terminal)); then
-    notice "not filing review follow-ups on a $VERDICT round that dispatches fix; they stay in the review comment"
+    notice "not filing review follow-ups on a $VERDICT round below the limit of $MAX_ROUNDS; they stay in the review comment"
   else
     filed="$(file_follow_ups "$REPO" "$PR" "$HEAD_SHA" "${comment_url:-https://github.com/$REPO/pull/$PR}" "$FOLLOW_UPS_FILE")" ||
       warn "filing follow-ups failed"
@@ -174,8 +177,12 @@ jq -n --arg sha "$HEAD_SHA" --arg c "$conclusion" --arg t "$title" --arg s "$SUM
 summary "agent-review on $HEAD_SHA: $conclusion ($VERDICT). Earlier failed rounds: $prior."
 
 # A PR the owner already holds is not ours to act on: the comment and check run
-# above report the verdict, but nothing dispatches a fix or pings the owner
-# again. The one exception is a human verdict, which still turns auto-merge off.
+# above report the verdict, but nothing dispatches a fix, adds a label or pings
+# the owner again. The one exception is auto-merge: a verdict that would
+# escalate on an unheld PR (human, changes on a non-agent PR, or changes at
+# MAX_ROUNDS) still turns it off, so a passing check can't merge a PR whose
+# question the owner hasn't answered. The held path skips escalate's
+# ready-for-human label and issue relabel too: they are part of the re-ping.
 # Read the labels now, not at gate time: an escalation can land while
 # the review runs. A Renovate `changes` verdict files an upgrade issue (deduped
 # by PR URL) rather than acting on the PR, so it is not held back.
@@ -187,13 +194,10 @@ if [[ "$VERDICT" == "human" || ( "$VERDICT" == "changes" && "$KIND" != "renovate
     labels=""
   fi
   if held="$(owner_hold "$labels")"; then
-    # A human verdict always turns auto-merge off, held or not: a passing
-    # check must not merge a PR whose question the owner hasn't answered.
-    if [[ "$VERDICT" == "human" ]]; then
+    msg="PR #$PR: no fix or escalation for the $VERDICT verdict, labelled $held and waiting on the owner"
+    if [[ "$VERDICT" == "human" || "$KIND" != "agent" ]] || ((prior >= MAX_ROUNDS)); then
       disable_auto_merge "$REPO" "$PR"
-      msg="PR #$PR: no fix or @-mention for the human verdict, labelled $held and waiting on the owner; auto-merge turned off"
-    else
-      msg="PR #$PR: no follow-up for the $VERDICT verdict, labelled $held and waiting on the owner"
+      msg+="; auto-merge off requested"
     fi
     log "$msg"
     summary "$msg"

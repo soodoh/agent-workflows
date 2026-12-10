@@ -415,6 +415,7 @@ t_review_changes_below_max_rounds_dispatches_fix() {
   run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
   expect_status 0
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*"title": "Changes requested by agent review"*'
+  expect_call 'pr view 7 -R soodoh/example --json labels --jq *'
   expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
   has_line "$CASE_DIR/summary" 'Dispatched fix (round 2 of 2).' || fail "round not reported in the step summary"
   has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 1.' ||
@@ -525,7 +526,7 @@ t_review_follow_ups_held_on_a_fix_round() {
   expect_no_call 'issue list *'
   expect_no_call 'issue create *'
   expect_no_call 'api -X PATCH *'
-  expect_stderr '::notice::not filing review follow-ups on a changes round that dispatches fix*'
+  expect_stderr '::notice::not filing review follow-ups on a changes round below the limit of 2*'
   expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
 }
@@ -985,107 +986,131 @@ t_setup_failure_comments_when_the_comments_cannot_be_read() {
 }
 
 # review-result.sh: a PR the owner holds gets the comment and the check run,
-# but no fix dispatch, label, issue edit or @-ping. A human verdict still turns
-# auto-merge off, so a passing check can't merge a PR the owner hasn't answered.
-# held_review_case DIR VERDICT LABEL SKIPPED [PATHS_DIR]: run the review with
-# VERDICT on a PR held through fixture DIR (its LABEL), with the changed files
-# from fixture PATHS_DIR if given. SKIPPED is the verdict the follow-up is
-# skipped for (it differs from VERDICT for a pass the protected-paths check
-# turns into human), or empty for a verdict that never reads the labels.
+# but no fix dispatch, label, issue edit or @-ping. A verdict that would escalate
+# on an unheld PR still turns auto-merge off, so a passing check can't merge a
+# PR the owner hasn't answered.
+# held_review_case VERDICT FIXTURE...: run the review with VERDICT on a PR held
+# through the first fixture dir (which has the label), with the other dirs and
+# review-result after it, and check what a held PR never gets.
 held_review_case() {
-  fixtures "$1" ${5:+"$5"} review-result
+  local verdict="$1"
+  shift
+  fixtures "$@" review-result
   printf 'Finding.\n' >"$CASE_DIR/body.md"
-  run scripts/review-result.sh "${review_env[@]}" VERDICT="$2" BODY_FILE="$CASE_DIR/body.md" \
-    AGENT_DISPATCH_WORKFLOW=agents.yml
+  run scripts/review-result.sh "${review_env[@]}" VERDICT="$verdict" BODY_FILE="$CASE_DIR/body.md" \
+    AGENT_DISPATCH_WORKFLOW=agents.yml ${held_env[@]+"${held_env[@]}"}
   expect_status 0
   expect_call 'pr comment 7 -R soodoh/example --body-file *'
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *'
-  if [[ "$4" == human ]]; then
-    expect_stderr "PR #7: no fix or @-mention for the human verdict, labelled $3 and waiting on the owner; auto-merge turned off"
-    expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
-    expect_call 'pr merge 7 -R soodoh/example --disable-auto'
-  elif [[ -n "$4" ]]; then
-    expect_stderr "PR #7: no follow-up for the $4 verdict, labelled $3 and waiting on the owner"
-    expect_no_call 'pr merge *'
-  else
-    expect_no_call 'pr view *'
-    expect_no_call 'pr merge *'
-  fi
   expect_no_call 'workflow run *'
   expect_no_call 'pr edit *'
   expect_no_call 'issue edit *'
   expect_no_call 'pr comment 7 -R soodoh/example --body @*'
   expect_no_call 'api graphql *'
 }
+held_env=()
 
-t_review_changes_on_ready_for_human_pr_gets_no_follow_up() {
-  held_review_case review-held changes ready-for-human changes
+# expect_held_auto_merge_off VERDICT LABEL: the held PR's auto-merge was read and turned off.
+expect_held_auto_merge_off() {
+  expect_stderr "PR #7: no fix or escalation for the $1 verdict, labelled $2 and waiting on the owner; auto-merge off requested"
+  expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
+  expect_call 'pr merge 7 -R soodoh/example --disable-auto'
+}
+
+# expect_held_auto_merge_untouched VERDICT LABEL: the held PR's auto-merge was left as it was.
+expect_held_auto_merge_untouched() {
+  expect_stderr "PR #7: no fix or escalation for the $1 verdict, labelled $2 and waiting on the owner"
+  expect_no_call 'pr view 7 -R soodoh/example --json autoMergeRequest*'
+  expect_no_call 'pr merge *'
+}
+
+# changes below MAX_ROUNDS would dispatch fix on an unheld PR, so nothing is escalated.
+t_review_changes_below_max_on_ready_for_human_pr_changes_nothing() {
+  held_review_case changes review-held review-rounds-below-max
+  expect_held_auto_merge_untouched changes ready-for-human
+}
+
+t_review_changes_below_max_on_agent_waiting_pr_changes_nothing() {
+  held_review_case changes review-held-waiting review-rounds-below-max
+  expect_held_auto_merge_untouched changes agent-waiting
+}
+
+# changes at MAX_ROUNDS would escalate on an unheld PR, so auto-merge goes off.
+t_review_changes_at_max_on_ready_for_human_pr_turns_auto_merge_off_only() {
+  held_review_case changes review-held review-rounds-at-max
+  expect_held_auto_merge_off changes ready-for-human
+}
+
+t_review_changes_at_max_on_agent_waiting_pr_turns_auto_merge_off_only() {
+  held_review_case changes review-held-waiting review-rounds-at-max
+  expect_held_auto_merge_off changes agent-waiting
+}
+
+# A KIND that is neither agent nor renovate escalates on an unheld PR too.
+t_review_changes_on_a_non_agent_held_pr_turns_auto_merge_off_only() {
+  held_env=(KIND=other)
+  held_review_case changes review-held
+  held_env=()
+  expect_held_auto_merge_off changes ready-for-human
 }
 
 t_review_human_on_ready_for_human_pr_turns_auto_merge_off_only() {
-  held_review_case review-held human ready-for-human human
+  held_review_case human review-held
+  expect_held_auto_merge_off human ready-for-human
+}
+
+t_review_human_on_agent_waiting_pr_turns_auto_merge_off_only() {
+  held_review_case human review-held-waiting
+  expect_held_auto_merge_off human agent-waiting
+}
+
+# A pass that the protected-paths check turns into human is a human verdict.
+t_review_protected_path_pass_on_ready_for_human_pr_turns_auto_merge_off_only() {
+  held_review_case pass review-held review-protected-path
+  expect_held_auto_merge_off human ready-for-human
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Needs a human decision"*'
+}
+
+t_review_protected_path_pass_on_agent_waiting_pr_turns_auto_merge_off_only() {
+  held_review_case pass review-held-waiting review-protected-path
+  expect_held_auto_merge_off human agent-waiting
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Needs a human decision"*'
 }
 
 # A held PR whose auto-merge is already off: nothing to disable.
 t_review_human_on_held_pr_with_auto_merge_off_disables_nothing() {
-  fixtures review-held escalate-auto-merge-off review-result
-  printf 'Finding.\n' >"$CASE_DIR/body.md"
-  run scripts/review-result.sh "${review_env[@]}" VERDICT=human BODY_FILE="$CASE_DIR/body.md"
-  expect_status 0
+  held_review_case human review-held escalate-auto-merge-off
   expect_stderr 'auto-merge is not enabled on #7'
   expect_no_call 'pr merge *'
-  expect_no_call 'pr edit *'
-  expect_no_call 'workflow run *'
-  expect_no_call 'pr comment 7 -R soodoh/example --body @*'
 }
 
 # A failed --disable-auto on a held PR warns and is noted in the summary; the
 # review step still succeeds, as it does in escalate.
 t_review_human_on_held_pr_warns_when_disable_auto_fails() {
-  fixtures review-held escalate-disable-auto-fails review-result
-  printf 'Finding.\n' >"$CASE_DIR/body.md"
-  run scripts/review-result.sh "${review_env[@]}" VERDICT=human BODY_FILE="$CASE_DIR/body.md"
-  expect_status 0
+  held_review_case human review-held escalate-disable-auto-fails
   expect_call 'pr merge 7 -R soodoh/example --disable-auto'
   expect_stderr '::warning::could not turn off auto-merge on #7: GraphQL: Resource not accessible by integration (disablePullRequestAutoMerge)'
-  expect_no_call 'pr edit *'
-  expect_no_call 'pr comment 7 -R soodoh/example --body @*'
 }
 
-t_review_changes_on_agent_waiting_pr_gets_no_follow_up() {
-  held_review_case review-held-waiting changes agent-waiting changes
-}
-
-t_review_human_on_agent_waiting_pr_turns_auto_merge_off_only() {
-  held_review_case review-held-waiting human agent-waiting human
-}
-
-# A pass that the protected-paths check turns into human is a human verdict.
-t_review_protected_path_pass_on_ready_for_human_pr_turns_auto_merge_off_only() {
-  held_review_case review-held pass ready-for-human human review-protected-path
-  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Needs a human decision"*'
-}
-
-t_review_protected_path_pass_on_agent_waiting_pr_turns_auto_merge_off_only() {
-  held_review_case review-held-waiting pass agent-waiting human review-protected-path
-  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Needs a human decision"*'
-}
-
-# A plain pass has no follow-up to skip: the comment and check run are posted.
+# A plain pass reads no labels: the comment and check run are posted.
 t_review_pass_on_ready_for_human_pr_posts_comment_and_check() {
-  held_review_case review-held pass ready-for-human "" review-no-protected-path
+  held_review_case pass review-held review-no-protected-path
+  expect_no_call 'pr view *'
+  expect_no_call 'pr merge *'
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Approved by agent review"*'
 }
 
 t_review_pass_on_agent_waiting_pr_posts_comment_and_check() {
-  held_review_case review-held-waiting pass agent-waiting "" review-no-protected-path
+  held_review_case pass review-held-waiting review-no-protected-path
+  expect_no_call 'pr view *'
+  expect_no_call 'pr merge *'
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Approved by agent review"*'
 }
 
 # If the labels can't be read, the verdict is already published: warn, then
 # follow up as before the hold rule.
 t_review_unreadable_labels_warns_and_dispatches_fix() {
-  fixtures review-labels-unreadable review-changes-dispatch review-result
+  fixtures review-labels-unreadable review-dispatch-fix review-result
   run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
   expect_status 0
   expect_stderr '::warning::could not read the labels of PR #7; not checking whether the owner holds it'
@@ -1101,16 +1126,6 @@ t_review_pass_and_error_do_not_read_labels() {
   run scripts/review-result.sh "${review_env[@]}" VERDICT=error
   expect_status 0
   expect_no_call 'pr view *'
-}
-
-t_review_changes_on_unheld_pr_dispatches_fix() {
-  fixtures review-changes-dispatch review-result
-  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
-  expect_status 0
-  expect_call 'pr view 7 -R soodoh/example --json labels --jq *'
-  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
-  expect_no_call 'pr edit *'
-  expect_no_call 'pr comment *'
 }
 
 # gate.sh pr-fix: a PR the owner holds is fixed only for reason=owner.
@@ -1132,7 +1147,7 @@ t_gate_pr_fix_refuses_held_pr_unless_owner() {
       gate_case "${dir%%:*}" "$reason"
       expect_status 0
       expect_output 'ok=false'
-      expect_output "reason=PR #7 is labelled '$label', so only reason=owner may fix it (reason: ${reason:-unset})"
+      expect_output "reason=PR #7 is labelled '$label', so only reason=owner may fix it (fix reason: ${reason:-unset})"
     done
   done
 }

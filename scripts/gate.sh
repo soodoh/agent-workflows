@@ -166,7 +166,7 @@ gate_pr_fix() {
   [[ "$head" == agent/* ]] || refuse "PR #$number is on $head, not an agent/* branch"
   # Only the owner's reply may resume a PR the owner holds.
   if [[ "${REASON:-}" != "owner" ]] && held="$(owner_hold "$(jq -r '.labels[].name' <<<"$json")")"; then
-    refuse "PR #$number is labelled '$held', so only reason=owner may fix it (reason: ${REASON:-unset})"
+    refuse "PR #$number is labelled '$held', so only reason=owner may fix it (fix reason: ${REASON:-unset})"
   fi
   if jq -e --arg l "$LABEL_OPUS" 'any(.labels[]; .name == $l)' <<<"$json" >/dev/null; then
     model="$MODEL_OPUS"
