@@ -2,8 +2,9 @@ name: smoke
 
 # Check the whole agent path in a consumer repo without touching issues or PRs:
 # App token, tailnet, proxy, model lock, the shared skills agent-setup links
-# into ~/.claude/skills, no root, rootless Docker, one slash-command run through
-# claude-code-action, and the token's revocation. Results go to the step summary.
+# into ~/.claude/skills, no root, a locked runner install, rootless Docker, one
+# slash-command run through claude-code-action, and the token's revocation.
+# Results go to the step summary.
 
 on:
   workflow_call:

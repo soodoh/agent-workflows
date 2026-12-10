@@ -4,7 +4,8 @@ description: >-
   the tailnet, check the LLM proxy, lock the models down with managed settings,
   set the bot's git identity, check the repo out, install its dependencies, and
   then take root (sudo and the rootful Docker daemon) away, so the session
-  can't read the runner's memory, and start rootless Docker for the session.
+  can't read the runner's memory, lock the runner install so the session
+  can't change what the worker loads, and start rootless Docker for the session.
   The proxy key is not exported; pass it to the Claude step as
   ANTHROPIC_API_KEY. End the job with the revoke-token action.
 
@@ -396,9 +397,11 @@ runs:
         echo "bun-path=$BUN_PATH" >>"$GITHUB_OUTPUT"
 
     # After the managed settings and the setup command: root work belongs in
-    # the setup command. Installs the rootless Docker extras while root is
-    # still there, then fails the job if sudo or the rootful Docker socket
-    # still work.
+    # the setup command, and nothing may write to the runner install or
+    # /opt/runner-cache after this step. Installs the rootless Docker extras
+    # and locks the runner install while root is still there, then fails the
+    # job if sudo or the rootful Docker socket still work, or if the session's
+    # user can still change the runner install.
     - name: Drop root before the session
       shell: bash
       run: '"$GITHUB_ACTION_PATH/../../../scripts/drop-root.sh"'
