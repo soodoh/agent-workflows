@@ -1,24 +1,26 @@
 #!/usr/bin/env bash
 # Find open agent PRs that conflict with their base and dispatch fix with
-# reason=conflict, once per head commit and at most MAX_ATTEMPTS times per PR,
-# then hand the PR to the owner. A PR branched before a sibling merged can
-# otherwise sit with auto-merge on and no CI, never merging.
+# reason=conflict, once per head commit and until MAX_ATTEMPTS rebase attempts
+# have not resolved the conflict, then hand the PR to the owner. A PR branched
+# before a sibling merged can otherwise sit with auto-merge on and no CI, never
+# merging.
 #
 # Attempts are marker comments (CONFLICT_FIX_MARKER, the head SHA and
 # `base=<sha>`, the tip of the PR's base branch when the rebase was dispatched)
-# that the Agent App posts on the PR after a rebase was dispatched, so an attempt
-# always means a dispatched rebase. Only unresolved attempts count against
-# MAX_ATTEMPTS: a marker whose base the PR's current head contains (the compare
-# API reports the head `ahead` of or `identical` to it) is a rebase that landed
-# and costs nothing, so a PR rebased cleanly twice that conflicts again because
-# siblings merged is not escalated. A marker with no `base=` (posted before the
-# field existed, or when the base tip could not be read) and a marker whose
-# compare call fails (with a warning) count as unresolved. If the dispatch fails
-# (after the shared helper's 5xx retries), no marker is posted, a warning names
-# the PR, the sweep goes on to the next PR, and it exits non-zero at the end; the
-# next sweep retries that PR with the same attempt count. GitHub computes mergeability lazily: the sweep runs
-# right after a merge, when every open PR reads UNKNOWN, so it asks again for up
-# to about a minute before leaving a PR for the next run.
+# that the Agent App posts on the PR after a rebase was dispatched, so an
+# attempt always means a dispatched rebase. Only unresolved attempts count
+# against MAX_ATTEMPTS: a marker whose base the PR's current head contains (the
+# compare API reports the head `ahead` of or `identical` to it) is a rebase
+# that landed and costs nothing, so a PR rebased cleanly twice that conflicts
+# again because siblings merged is not escalated. A marker with no `base=`
+# (posted before the field existed, or when the base tip could not be read) and
+# a marker whose compare call fails (with a warning) count as unresolved. If
+# the dispatch fails (after the shared helper's 5xx retries), no marker is
+# posted, a warning names the PR, the sweep goes on to the next PR, and it
+# exits non-zero at the end; the next sweep retries that PR with the same
+# attempt count. GitHub computes mergeability lazily: the sweep runs right
+# after a merge, when every open PR reads UNKNOWN, so it asks again for up to
+# about a minute before leaving a PR for the next run.
 #
 # A PR labelled ready-for-human or agent-waiting is skipped and reported: the
 # owner already holds it, so no marker, no fix and no second escalation.
@@ -48,14 +50,15 @@ unresolved_attempts() {
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
     base="$(grep -oE 'base=[0-9a-f]{7,64}' <<<"$line" | head -n 1 | cut -d= -f2 || true)"
-    if [[ -z "$base" ]]; then
-      unresolved=$((unresolved + 1))
-    elif status="$(gh api "repos/$REPO/compare/$base...$sha" --jq .status 2>/dev/null)"; then
-      [[ "$status" == "ahead" || "$status" == "identical" ]] || unresolved=$((unresolved + 1))
-    else
-      warn "could not compare $base with $sha; counting that rebase attempt as unresolved"
-      unresolved=$((unresolved + 1))
+    if [[ -n "$base" ]]; then
+      if status="$(gh api "repos/$REPO/compare/$base...$sha" --jq .status 2>/dev/null)"; then
+        # A rebase that landed: the head contains its base.
+        [[ "$status" == "ahead" || "$status" == "identical" ]] && continue
+      else
+        warn "could not compare $base with $sha; counting that rebase attempt as unresolved"
+      fi
     fi
+    unresolved=$((unresolved + 1))
   done <<<"$markers"
   printf '%s' "$unresolved"
 }
@@ -103,8 +106,12 @@ for pr in $prs; do
   else
     # The base tip at dispatch time; without it the marker counts as unresolved.
     base_ref="$(jq -r '.baseRefName' <<<"$json")"
-    base_sha="$(gh api "repos/$REPO/branches/$base_ref" --jq .commit.sha 2>/dev/null)" ||
+    base_sha="$(gh api "repos/$REPO/branches/$base_ref" --jq .commit.sha 2>/dev/null)" || base_sha=""
+    # gh writes an error body to stdout on failure, so accept only a SHA.
+    if [[ ! "$base_sha" =~ ^[0-9a-f]{7,64}$ ]]; then
       warn "could not read the tip of $base_ref for #$pr; its attempt marker will carry no base"
+      base_sha=""
+    fi
     if dispatch "$REPO" fix "$pr" conflict; then
       gh pr comment "$pr" -R "$REPO" --body "$CONFLICT_FIX_MARKER $sha${base_sha:+ base=$base_sha}
 This PR conflicts with its base. Dispatched a rebase, attempt $((attempts + 1)) of $MAX_ATTEMPTS." >/dev/null

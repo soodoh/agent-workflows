@@ -479,6 +479,8 @@ t_find_conflicts_escalates_after_unresolved_attempts() {
   fixtures find-conflicts-unresolved find-conflicts-write review-result
   run scripts/find-conflicts.sh "${conflict_env[@]}"
   expect_status 0
+  expect_call 'api repos/soodoh/example/compare/aaa1111...abc123 --jq .status'
+  expect_call 'api repos/soodoh/example/compare/bbb2222...abc123 --jq .status'
   expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
   expect_call "pr comment 7 -R soodoh/example --body @soodoh this PR still conflicts with its base after 2 rebase attempts that didn't resolve the conflict."
   expect_no_call 'workflow run *'
@@ -496,6 +498,17 @@ t_find_conflicts_legacy_and_failed_compare_count_as_unresolved() {
   expect_call "pr comment 7 -R soodoh/example --body @soodoh this PR still conflicts with its base after 2 rebase attempts that didn't resolve the conflict."
   expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=8 -f reason=conflict'
   expect_call 'pr comment 8 -R soodoh/example --body <!-- agent:conflict-fix --> def456 base=fff9999\nThis PR conflicts with its base. Dispatched a rebase, attempt 1 of 2.'
+}
+
+# gh writes the error body to stdout when the base tip can't be read; none of
+# it may reach the marker.
+t_find_conflicts_unreadable_base_tip_leaves_no_base_in_the_marker() {
+  fixtures find-conflicts-landed find-conflicts-tip-fails find-conflicts-write
+  run scripts/find-conflicts.sh "${conflict_env[@]}"
+  expect_status 0
+  expect_stderr '::warning::could not read the tip of main for #7; its attempt marker will carry no base'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=conflict'
+  expect_call 'pr comment 7 -R soodoh/example --body <!-- agent:conflict-fix --> abc123\nThis PR conflicts with its base. Dispatched a rebase, attempt 1 of 2.'
 }
 
 t_find_conflicts_dry_run_logs_the_unresolved_count() {
