@@ -1,3 +1,0 @@
-match: api repos/soodoh/example/branches/main --jq *
----
-{"commit": {"sha": "fff9999"}}

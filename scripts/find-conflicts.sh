@@ -13,10 +13,10 @@
 # and costs nothing, so a PR rebased cleanly twice that conflicts again because
 # siblings merged is not escalated. A marker with no `base=` (posted before the
 # field existed, or when the base tip could not be read) and a marker whose
-# compare call fails (with a warning) count as unresolved. If the dispatch fails (after the shared helper's 5xx
-# retries), no marker is posted, a warning names the PR, the sweep goes on to the
-# next PR, and it exits non-zero at the end; the next sweep retries that PR with
-# the same attempt count. GitHub computes mergeability lazily: the sweep runs
+# compare call fails (with a warning) count as unresolved. If the dispatch fails
+# (after the shared helper's 5xx retries), no marker is posted, a warning names
+# the PR, the sweep goes on to the next PR, and it exits non-zero at the end; the
+# next sweep retries that PR with the same attempt count. GitHub computes mergeability lazily: the sweep runs
 # right after a merge, when every open PR reads UNKNOWN, so it asks again for up
 # to about a minute before leaving a PR for the next run.
 #
@@ -88,7 +88,7 @@ for pr in $prs; do
   fi
   sha="$(jq -r '.headRefOid' <<<"$json")"
   markers="$(marker_comments "$REPO" "$pr" "$CONFLICT_FIX_MARKER")"
-  if grep -qF "$CONFLICT_FIX_MARKER $sha" <<<"$markers"; then
+  if grep -qF "$sha" <<<"$markers"; then
     log "#$pr: a conflict fix was already dispatched for $sha"
     continue
   fi
@@ -102,7 +102,6 @@ for pr in $prs; do
     escalate "$REPO" "$pr" "this PR still conflicts with its base after $attempts rebase attempts that didn't resolve the conflict."
   else
     # The base tip at dispatch time; without it the marker counts as unresolved.
-    base_sha=""
     base_ref="$(jq -r '.baseRefName' <<<"$json")"
     base_sha="$(gh api "repos/$REPO/branches/$base_ref" --jq .commit.sha 2>/dev/null)" ||
       warn "could not read the tip of $base_ref for #$pr; its attempt marker will carry no base"
