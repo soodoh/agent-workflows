@@ -11,9 +11,10 @@
 #   MAX_ROUNDS           change-request rounds before escalating (default 2)
 #   PROTECTED_PATHS      space-separated path prefixes that always need the owner
 #                        (default ".github/"; empty turns the check off)
-#   RENOVATE_USES_EXEMPT true (default) | false. When true, a passing Renovate PR
-#                        whose only changes under PROTECTED_PATHS are `uses:` lines
-#                        skips the protected-paths override
+#   RENOVATE_USES_EXEMPT true | false (default false; review.yml always sets it from
+#                        its input, which defaults to true). When true, a passing
+#                        Renovate PR whose only changes under PROTECTED_PATHS are
+#                        `uses:` lines skips the protected-paths override
 #   GH_TOKEN             Agent App token: pull_requests, issues, checks and actions write
 set -euo pipefail
 # shellcheck source=lib/common.sh
@@ -23,6 +24,11 @@ require_env REPO PR HEAD_SHA KIND VERDICT
 MAX_ROUNDS="${MAX_ROUNDS:-2}"
 SUMMARY="${SUMMARY:-}"
 PROTECTED_PATHS="${PROTECTED_PATHS-.github/}"
+# Split on any whitespace (spaces, tabs, newlines), e.g. a YAML `|` block.
+set -f
+# shellcheck disable=SC2206
+prefixes=($PROTECTED_PATHS)
+set +f
 
 # True when every changed file under a protected prefix is a modified file whose
 # added and removed lines are all `uses:` lines (a key alone or a list item,
@@ -33,8 +39,10 @@ PROTECTED_PATHS="${PROTECTED_PATHS-.github/}"
 renovate_uses_only() {
   local pages
   pages="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[]' | jq -s '.')" || return 1
-  jq -e --arg prefixes "$PROTECTED_PATHS" '
-    ($prefixes | split(" ") | map(select(length > 0))) as $p
+  # The prefixes come from the same array the bash loop uses, so both sides
+  # agree on the tokens whatever whitespace separates them.
+  jq -e '
+    $ARGS.positional as $p
     | "^[+-]\\s*(-\\s+)?uses:\\s+[^\\s#]+(\\s+#.*)?$" as $uses
     | [.[] | select(.filename as $f | any($p[]; . as $x | $f | startswith($x)))] as $protected
     | ($protected | length) > 0
@@ -42,7 +50,7 @@ renovate_uses_only() {
         .status == "modified"
         and ((.patch // "") | length) > 0
         and (.patch | split("\n") | all(.[]; (test("^[+-]") | not) or test($uses))))
-  ' <<<"$pages" >/dev/null
+  ' --args "${prefixes[@]}" <<<"$pages" >/dev/null
 }
 
 # A passing review can't merge changes to protected paths: the ruleset's
@@ -52,13 +60,13 @@ renovate_uses_only() {
 if [[ "$VERDICT" == "pass" && -n "$PROTECTED_PATHS" ]]; then
   files="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename')"
   hit="" hit_prefix=""
-  for prefix in $PROTECTED_PATHS; do
+  for prefix in "${prefixes[@]}"; do
     while IFS= read -r file; do
       if [[ "$file" == "$prefix"* ]]; then hit="$file" hit_prefix="$prefix" && break 2; fi
     done <<<"$files"
   done
   if [[ -n "$hit" ]]; then
-    if [[ "$KIND" == "renovate" && "${RENOVATE_USES_EXEMPT:-true}" == "true" ]] && renovate_uses_only; then
+    if [[ "$KIND" == "renovate" && "${RENOVATE_USES_EXEMPT:-false}" == "true" ]] && renovate_uses_only; then
       SUMMARY="Renovate changes only \`uses:\` refs under $PROTECTED_PATHS. Review: ${SUMMARY:-passed}"
     else
       VERDICT=human
