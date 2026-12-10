@@ -37,3 +37,10 @@ Claude Code and GitHub API behaviour this repo depends on. A fact is admitted on
 **Source.**
 - GitHub's GraphQL reference for pull requests (https://docs.github.com/en/graphql/reference/pulls) describes the mutations only as *"Enable the default auto-merge on a pull request."* and *"Disable auto merge on the given pull request."*, with no permission or scope listed anywhere on the page. Read in full while implementing [#164](https://github.com/soodoh/agent-workflows/issues/164) on 2026-12-10.
 - Review run https://github.com/soodoh/openbudget/actions/runs/48436785401 logged `auto-merge was not enabled on #214, or could not be disabled` with the publish token at `contents: read`; openbudget#214 then merged through auto-merge. The [PR #110 body](https://github.com/soodoh/agent-workflows/pull/110) has the timeline.
+
+## Required status checks accept `neutral` and `skipped`
+
+**Fact.** A required status check passes the ruleset when its conclusion is `success`, `skipped` or `neutral`. A `neutral` `agent-review` check run therefore doesn't block a merge.
+
+**Source.**
+- GitHub docs, "About protected branches" (https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches): *"Required status checks must have a `successful`, `skipped`, or `neutral` status before collaborators can make changes to a protected branch."* Quoted by the [agent review of PR #208](https://github.com/soodoh/agent-workflows/pull/208) on 2026-12-10, which checked it against the page.

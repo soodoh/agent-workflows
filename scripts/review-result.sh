@@ -6,7 +6,9 @@
 # @-mention (a Renovate upgrade issue is still filed). A verdict that would
 # escalate on any other PR (human; changes on a non-agent PR, on an agent PR
 # whose head isn't an issue branch, or at MAX_ROUNDS) still turns auto-merge
-# off there, so a passing review can't merge a PR the owner hasn't answered.
+# off there, so a passing review can't merge a PR the owner hasn't answered. A
+# passing review on a held PR publishes `success` too, but turns auto-merge off
+# first (before the check run).
 # fix only runs on issue branches (agent/<issue-number>-<slug>), so a changes
 # verdict below MAX_ROUNDS on an agent PR on any other branch (for example
 # skills-sync or agent/skills-sync) goes to the owner instead of dispatching a
@@ -200,6 +202,26 @@ if [[ -n "${FOLLOW_UPS_FILE:-}" && -s "$FOLLOW_UPS_FILE" ]]; then
   fi
 fi
 
+# A passing review on a PR the owner holds publishes `success` but must not
+# leave auto-merge on: the owner's question is still open. Turn it off before
+# the check run, because once the required check is green GitHub could merge
+# the PR between the two calls. (A pass that the protected-paths override turned
+# into human is handled after the check run, with the other escalating
+# verdicts.) A failed label read is reported, not fatal, as for the held-PR
+# rule below.
+if [[ "$VERDICT" == "pass" ]]; then
+  if ! labels="$(gh pr view "$PR" -R "$REPO" --json labels --jq '.labels[].name')"; then
+    warn "could not read the labels of PR #$PR; not checking whether the owner holds it"
+    labels=""
+  fi
+  if held="$(owner_hold "$labels")"; then
+    disable_auto_merge "$REPO" "$PR"
+    msg="PR #$PR: auto-merge turned off before the approval, labelled $held and waiting on the owner"
+    log "$msg"
+    summary "$msg"
+  fi
+fi
+
 jq -n --arg sha "$HEAD_SHA" --arg c "$conclusion" --arg t "$title" --arg s "$SUMMARY" \
   '{name: "agent-review", head_sha: $sha, status: "completed", conclusion: $c,
     output: {title: $t, summary: $s}}' |
@@ -211,8 +233,9 @@ summary "agent-review on $HEAD_SHA: $conclusion ($VERDICT). Earlier failed round
 # above report the verdict, but nothing dispatches a fix, adds a label or pings
 # the owner again. The one exception is auto-merge: a verdict that would
 # escalate on an unheld PR (human, changes on a non-agent PR or an agent PR off
-# an issue branch, or changes at MAX_ROUNDS) still turns it off, so a passing check
-# can't merge a PR whose question the owner hasn't answered. The held path skips
+# an issue branch, or changes at MAX_ROUNDS) still turns it off, as does a pass
+# (above, before the check run), so a passing check can't merge a PR whose
+# question the owner hasn't answered. The held path skips
 # escalate's ready-for-human label and issue relabel too: they are part of the
 # re-ping.
 # Read the labels now, not at gate time: an escalation can land while
