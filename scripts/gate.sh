@@ -176,6 +176,7 @@ gate_pr_fix() {
     done < <(closing_issues "$repo" "$number" || true)
   fi
   out head_ref "$head"
+  out head_sha "$(jq -r '.headRefOid' <<<"$json")"
   out base_ref "$(jq -r '.baseRefName' <<<"$json")"
   out model "$model"
   out ok true

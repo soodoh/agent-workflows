@@ -42,6 +42,7 @@ jobs:
       ok: ${{ steps.gate.outputs.ok }}
       model: ${{ steps.gate.outputs.model }}
       head_ref: ${{ steps.gate.outputs.head_ref }}
+      head_sha: ${{ steps.gate.outputs.head_sha }}
       number: ${{ steps.gate.outputs.number }}
     steps:
       - uses: soodoh/agent-workflows/.github/actions/tools@main
@@ -134,3 +135,14 @@ jobs:
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: '"$AGENT_WORKFLOWS_DIR/scripts/session-summary.sh"'
+
+      - name: Hand the PR to the owner if the conflict fix pushed nothing
+        if: always() && inputs.reason == 'conflict' && steps.setup.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ steps.setup.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.gate.outputs.number }}
+          HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
+          OUTCOME: ${{ steps.claude.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: '"$AGENT_WORKFLOWS_DIR/scripts/conflict-fix-result.sh"'
