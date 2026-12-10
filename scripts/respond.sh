@@ -28,22 +28,27 @@
 # Environment:
 #   REPO, NUMBER, COMMENTER   the thread and who commented
 #   COMMENT_ID                the comment that woke this run; its body is the
-#                             decision on a Renovate PR, unless someone but the
-#                             owner edited it (default: the owner's latest
-#                             unedited conversation comment on the PR)
+#                             decision on a Renovate PR; it is refused when
+#                             someone but the owner edited it (default: the
+#                             owner's latest conversation comment on the PR,
+#                             refused the same way, with no fallback to an
+#                             older one)
 #   AUTO_MERGE=true           turn auto-merge back on for an agent PR (default off)
 #   DRY_RUN=1                 print the stage without writing
 #   GH_TOKEN                  Agent App token: issues, actions, pull_requests and
 #                             contents write (contents for the auto-merge toggle)
 # Output: stage=<fix|to-tickets|triage|implement|upgrade-issue>. Exit 0 when
 # there is nothing to do or the stage completed (a failed link comment only
-# warns); non-zero when a read or a required write fails, COMMENT_ID is not a
-# number, or no unedited owner comment can be found.
+# warns); non-zero when COMMENT_ID is not a number, a read or a required write
+# fails, or the owner's comment is missing or was edited by someone else.
 set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 require_env REPO NUMBER COMMENTER
+if [[ -n "${COMMENT_ID:-}" ]]; then
+  [[ "$COMMENT_ID" =~ ^[0-9]+$ ]] || die "COMMENT_ID is not a number: $COMMENT_ID"
+fi
 is_owner "$COMMENTER" || { notice "comment by $COMMENTER, not $AGENT_OWNER"; exit 0; }
 
 json="$(gh api "repos/$REPO/issues/$NUMBER")"
@@ -82,14 +87,11 @@ if [[ "$stage" == "upgrade-issue" ]]; then
   if [[ -n "$existing" ]]; then
     summary "Upgrade issue #$existing already open for $pr_url; filed nothing."
   else
-    if [[ -n "${COMMENT_ID:-}" ]]; then
-      [[ "$COMMENT_ID" =~ ^[0-9]+$ ]] || die "COMMENT_ID is not a number: $COMMENT_ID"
-    fi
     # The comment must be the owner's and not edited by anyone else (the guard
     # owner-comments.sh applies), since its text becomes an implement brief.
     decision="$(owner_comment_body "$REPO" "$NUMBER" "${COMMENT_ID:-}")" ||
       die "could not read the comments on #$NUMBER"
-    [[ -n "$decision" ]] || die "no unedited owner comment found on #$NUMBER to use as the decision"
+    [[ -n "$decision" ]] || die "no owner comment on #$NUMBER to use as the decision, or someone else edited it"
     body_file="$(mktemp)"
     printf '%s\n' "$decision" >"$body_file"
     # A failed filing stops the script before the labels come off, so the owner

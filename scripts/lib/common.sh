@@ -367,14 +367,15 @@ demote_headings() {
   '
 }
 
-# file_upgrade_issue REPO PR_URL PR_TITLE BODY_FILE [findings|decision]: open an issue for
-# implement to upgrade the dependency a Renovate PR bumps; prints the issue URL
-# and returns gh's status. BODY_FILE holds the review findings (`findings`, the
-# default). With `decision` it holds the owner's reply instead: the issue gets a `### Decision` section
-# that quotes it (every line prefixed with `> `, so a `##` heading in the reply
-# can't match is_spec) and no warning about untrusted release notes, since the
-# owner wrote it. The body is built first and checked with is_spec: fenced
-# lines pass through demote_headings unchanged (and an unclosed fence leaves
+# file_upgrade_issue REPO PR_URL PR_TITLE BODY_FILE [findings|decision]: open an
+# issue for implement to upgrade the dependency a Renovate PR bumps; prints the
+# issue URL and returns gh's status. BODY_FILE holds the review findings
+# (`findings`, the default). With `decision` it holds the owner's reply
+# instead: the issue gets a `### Decision` section that quotes it, with no
+# warning about untrusted release notes, since the owner wrote it. Every line of
+# the quote is prefixed with `> `, so no line of the reply can match is_spec.
+# For findings, the body is built first and checked with is_spec: fenced lines
+# pass through demote_headings unchanged (and an unclosed fence leaves
 # everything after it as written), so findings can still carry a `## Out of
 # Scope` line, and ready-for-agent would then send the issue to /to-tickets. In
 # that case the issue is filed ready-for-human with a note at the top, for the
@@ -435,8 +436,9 @@ owner_last_comment_at() {
 
 # owner_comment_body REPO NUMBER [COMMENT_ID]: body of one of the owner's
 # conversation comments on an issue or PR, or nothing if there is none: the one
-# with database id COMMENT_ID (a number), or the latest. Like owner-comments.sh,
-# it reads through GraphQL and skips a comment whose last editor isn't the
+# with database id COMMENT_ID (a number), or the owner's latest. Like
+# owner-comments.sh, it reads through GraphQL and refuses the comment (prints
+# nothing, with no fallback to an older one) when its last editor isn't the
 # owner, since someone else can edit the owner's comment and keep its author.
 # Fails when the read fails.
 owner_comment_body() {
@@ -456,14 +458,18 @@ fragment page on IssueCommentConnection {
   pageInfo { hasNextPage endCursor }
   nodes { databaseId author { login } editor { login } body }
 }'
+  # The author or editor can be null (a deleted account), so default before
+  # lowercasing.
   out="$(gh api graphql --paginate \
     -F owner="${repo%%/*}" -F name="${repo##*/}" -F number="$number" -f query="$query" \
     --jq ".data.repository.issueOrPullRequest.comments.nodes[]
-      | select((.author.login | ascii_downcase) == \"$owner\"
-        and (.editor == null or (.editor.login | ascii_downcase) == \"$owner\"))$pick
-      | .body | tojson")" || return 1
+      | select(((.author.login // \"\") | ascii_downcase) == \"$owner\")$pick
+      | {body, foreign: (.editor != null and ((.editor.login // \"\") | ascii_downcase) != \"$owner\")}
+      | tojson")" || return 1
   last="$(tail -n 1 <<<"$out")"
-  [[ -z "$last" ]] || jq -r '.' <<<"$last"
+  [[ -n "$last" ]] || return 0
+  [[ "$(jq -r '.foreign' <<<"$last")" == "false" ]] || return 0
+  jq -r '.body' <<<"$last"
 }
 
 # review_failures REPO PR: review rounds that asked for changes and still count

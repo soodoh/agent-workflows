@@ -846,13 +846,26 @@ t_respond_renovate_pr_files_the_upgrade_issue() {
     fail "filing not reported in the step summary"
 }
 
-# Without COMMENT_ID (a manual run) the owner's latest unedited comment is the decision.
+# Without COMMENT_ID (a manual run) the owner's latest comment is the decision. A
+# comment by a deleted account (a null author) doesn't break the read.
 t_respond_renovate_pr_without_comment_id_quotes_the_latest_owner_comment() {
   fixtures respond-renovate-latest respond-renovate-pr
   run scripts/respond.sh "${respond_env[@]}"
   expect_status 0
   expect_call "issue create -R soodoh/example --title Upgrade jsdom to v31 --body-file * --label enhancement --label ready-for-agent <<< ${renovate_issue_body}> Upgrade it.\n> \n> Keep \`old\` flag."
   expect_no_call 'api repos/soodoh/example/issues/comments/*'
+}
+
+# The owner's latest comment was edited by someone else: no fallback to an older
+# owner comment, so nothing is filed.
+t_respond_renovate_pr_without_comment_id_refuses_an_edited_latest_comment() {
+  fixtures respond-renovate-latest-edited respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}"
+  expect_status 1
+  expect_stderr '::error::no owner comment on #7 to use as the decision, or someone else edited it'
+  expect_no_call 'issue create *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'issue edit *'
 }
 
 t_respond_renovate_pr_dry_run_only_reads() {
@@ -902,7 +915,7 @@ t_respond_renovate_pr_without_an_owner_comment_files_nothing() {
   fixtures respond-renovate-no-owner-comment respond-renovate-pr
   run scripts/respond.sh "${respond_env[@]}"
   expect_status 1
-  expect_stderr '::error::no unedited owner comment found on #7*'
+  expect_stderr '::error::no owner comment on #7 to use as the decision, or someone else edited it'
   expect_no_call 'issue create *'
   expect_no_call 'issue edit *'
 }
@@ -913,7 +926,7 @@ t_respond_renovate_pr_refuses_a_comment_edited_by_someone_else() {
   fixtures respond-renovate-pr
   run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=98
   expect_status 1
-  expect_stderr '::error::no unedited owner comment found on #7*'
+  expect_stderr '::error::no owner comment on #7 to use as the decision, or someone else edited it'
   expect_no_call 'issue create *'
   expect_no_call 'pr comment *'
   expect_no_call 'issue edit *'
@@ -941,6 +954,18 @@ t_respond_renovate_pr_rejects_a_non_numeric_comment_id() {
   run scripts/respond.sh "${respond_env[@]}" COMMENT_ID='99/../../x'
   expect_status 1
   expect_no_call 'issue create *'
+  expect_no_call 'issue edit *'
+}
+
+# COMMENT_ID is checked before the stage is chosen, so a dry run and a run that
+# finds an open issue reject it too.
+t_respond_rejects_a_non_numeric_comment_id_before_any_stage() {
+  fixtures respond-renovate-existing respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID='99/../../x' DRY_RUN=1
+  expect_status 1
+  expect_no_call 'issue edit *'
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID='99/../../x'
+  expect_status 1
   expect_no_call 'issue edit *'
 }
 
