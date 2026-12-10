@@ -985,7 +985,8 @@ t_setup_failure_comments_when_the_comments_cannot_be_read() {
 }
 
 # review-result.sh: a PR the owner holds gets the comment and the check run,
-# but no fix dispatch, label, auto-merge change or @-ping.
+# but no fix dispatch, label, issue edit or @-ping. A human verdict still turns
+# auto-merge off, so a passing check can't merge a PR the owner hasn't answered.
 # held_review_case DIR VERDICT LABEL SKIPPED [PATHS_DIR]: run the review with
 # VERDICT on a PR held through fixture DIR (its LABEL), with the changed files
 # from fixture PATHS_DIR if given. SKIPPED is the verdict the follow-up is
@@ -999,14 +1000,19 @@ held_review_case() {
   expect_status 0
   expect_call 'pr comment 7 -R soodoh/example --body-file *'
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *'
-  if [[ -n "$4" ]]; then
+  if [[ "$4" == human ]]; then
+    expect_stderr "PR #7: no fix or @-mention for the human verdict, labelled $3 and waiting on the owner; auto-merge turned off"
+    expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
+    expect_call 'pr merge 7 -R soodoh/example --disable-auto'
+  elif [[ -n "$4" ]]; then
     expect_stderr "PR #7: no follow-up for the $4 verdict, labelled $3 and waiting on the owner"
+    expect_no_call 'pr merge *'
   else
     expect_no_call 'pr view *'
+    expect_no_call 'pr merge *'
   fi
   expect_no_call 'workflow run *'
   expect_no_call 'pr edit *'
-  expect_no_call 'pr merge *'
   expect_no_call 'issue edit *'
   expect_no_call 'pr comment 7 -R soodoh/example --body @*'
   expect_no_call 'api graphql *'
@@ -1016,25 +1022,51 @@ t_review_changes_on_ready_for_human_pr_gets_no_follow_up() {
   held_review_case review-held changes ready-for-human changes
 }
 
-t_review_human_on_ready_for_human_pr_gets_no_follow_up() {
+t_review_human_on_ready_for_human_pr_turns_auto_merge_off_only() {
   held_review_case review-held human ready-for-human human
+}
+
+# A held PR whose auto-merge is already off: nothing to disable.
+t_review_human_on_held_pr_with_auto_merge_off_disables_nothing() {
+  fixtures review-held escalate-auto-merge-off review-result
+  printf 'Finding.\n' >"$CASE_DIR/body.md"
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human BODY_FILE="$CASE_DIR/body.md"
+  expect_status 0
+  expect_stderr 'auto-merge is not enabled on #7'
+  expect_no_call 'pr merge *'
+  expect_no_call 'pr edit *'
+  expect_no_call 'workflow run *'
+  expect_no_call 'pr comment 7 -R soodoh/example --body @*'
+}
+
+# A failed --disable-auto on a held PR warns and is noted in the summary; the
+# review step still succeeds, as it does in escalate.
+t_review_human_on_held_pr_warns_when_disable_auto_fails() {
+  fixtures review-held escalate-disable-auto-fails review-result
+  printf 'Finding.\n' >"$CASE_DIR/body.md"
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human BODY_FILE="$CASE_DIR/body.md"
+  expect_status 0
+  expect_call 'pr merge 7 -R soodoh/example --disable-auto'
+  expect_stderr '::warning::could not turn off auto-merge on #7: GraphQL: Resource not accessible by integration (disablePullRequestAutoMerge)'
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr comment 7 -R soodoh/example --body @*'
 }
 
 t_review_changes_on_agent_waiting_pr_gets_no_follow_up() {
   held_review_case review-held-waiting changes agent-waiting changes
 }
 
-t_review_human_on_agent_waiting_pr_gets_no_follow_up() {
+t_review_human_on_agent_waiting_pr_turns_auto_merge_off_only() {
   held_review_case review-held-waiting human agent-waiting human
 }
 
 # A pass that the protected-paths check turns into human is a human verdict.
-t_review_protected_path_pass_on_ready_for_human_pr_gets_no_follow_up() {
+t_review_protected_path_pass_on_ready_for_human_pr_turns_auto_merge_off_only() {
   held_review_case review-held pass ready-for-human human review-protected-path
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Needs a human decision"*'
 }
 
-t_review_protected_path_pass_on_agent_waiting_pr_gets_no_follow_up() {
+t_review_protected_path_pass_on_agent_waiting_pr_turns_auto_merge_off_only() {
   held_review_case review-held-waiting pass agent-waiting human review-protected-path
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Needs a human decision"*'
 }

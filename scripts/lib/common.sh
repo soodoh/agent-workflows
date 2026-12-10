@@ -233,18 +233,10 @@ closing_issues() {
     }' --jq '.data.repository.pullRequest.closingIssuesReferences.nodes[].number'
 }
 
-# escalate REPO PR MESSAGE: hand a PR (and the issues it closes) to the owner.
-# An Agent App PR also gets agent-waiting, so the owner's next comment on it
-# resumes it through respond; other PRs (Renovate) get only ready-for-human.
-escalate() {
-  local repo="$1" pr="$2" message="$3" issue auto err author labels="$LABEL_HUMAN"
-  author="$(gh api "repos/$repo/pulls/$pr" --jq '.user.login' 2>/dev/null || true)"
-  if [[ -z "$author" ]]; then
-    warn "could not read the author of #$pr; adding only $LABEL_HUMAN"
-  elif is_agent_bot "$author"; then
-    labels="$LABEL_HUMAN,$LABEL_WAITING"
-  fi
-  gh pr edit "$pr" -R "$repo" --add-label "$labels" || warn "could not label PR #$pr"
+# disable_auto_merge REPO PR: turn auto-merge off. A failure warns and notes it
+# in the step summary; it never fails the caller.
+disable_auto_merge() {
+  local repo="$1" pr="$2" auto err
   # Skip --disable-auto only when the PR is known to have no auto-merge request;
   # if the read fails, try to turn it off anyway.
   auto="$(gh pr view "$pr" -R "$repo" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null || true)"
@@ -255,6 +247,21 @@ escalate() {
     warn "could not turn off auto-merge on #$pr: $err"
     summary "- Auto-merge may still be on for $repo#$pr: turning it off failed ($err)"
   fi
+}
+
+# escalate REPO PR MESSAGE: hand a PR (and the issues it closes) to the owner.
+# An Agent App PR also gets agent-waiting, so the owner's next comment on it
+# resumes it through respond; other PRs (Renovate) get only ready-for-human.
+escalate() {
+  local repo="$1" pr="$2" message="$3" issue author labels="$LABEL_HUMAN"
+  author="$(gh api "repos/$repo/pulls/$pr" --jq '.user.login' 2>/dev/null || true)"
+  if [[ -z "$author" ]]; then
+    warn "could not read the author of #$pr; adding only $LABEL_HUMAN"
+  elif is_agent_bot "$author"; then
+    labels="$LABEL_HUMAN,$LABEL_WAITING"
+  fi
+  gh pr edit "$pr" -R "$repo" --add-label "$labels" || warn "could not label PR #$pr"
+  disable_auto_merge "$repo" "$pr"
   while read -r issue; do
     [[ -n "$issue" ]] || continue
     gh issue edit "$issue" -R "$repo" --add-label "$LABEL_HUMAN" --remove-label "$LABEL_READY" ||

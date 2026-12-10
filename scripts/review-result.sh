@@ -2,8 +2,9 @@
 # Publish a review verdict: a PR comment, the agent-review check run on the
 # head SHA, then the next step (dispatch fix, hand the PR to the owner, or file
 # an upgrade issue for a Renovate PR). A PR labelled ready-for-human or
-# agent-waiting gets the comment and check run only: no fix and no escalation
-# (a Renovate upgrade issue is still filed). On an agent PR's terminal review it
+# agent-waiting gets the comment and check run only: no fix, no label, no
+# @-mention (a Renovate upgrade issue is still filed), except that a human
+# verdict still turns auto-merge off. On an agent PR's terminal review it
 # also files the review's follow_ups as needs-triage issues, before the check run.
 #
 # Environment:
@@ -174,7 +175,8 @@ summary "agent-review on $HEAD_SHA: $conclusion ($VERDICT). Earlier failed round
 
 # A PR the owner already holds is not ours to act on: the comment and check run
 # above report the verdict, but nothing dispatches a fix or pings the owner
-# again. Read the labels now, not at gate time: an escalation can land while
+# again. The one exception is a human verdict, which still turns auto-merge off.
+# Read the labels now, not at gate time: an escalation can land while
 # the review runs. A Renovate `changes` verdict files an upgrade issue (deduped
 # by PR URL) rather than acting on the PR, so it is not held back.
 if [[ "$VERDICT" == "human" || ( "$VERDICT" == "changes" && "$KIND" != "renovate" ) ]]; then
@@ -185,7 +187,14 @@ if [[ "$VERDICT" == "human" || ( "$VERDICT" == "changes" && "$KIND" != "renovate
     labels=""
   fi
   if held="$(owner_hold "$labels")"; then
-    msg="PR #$PR: no follow-up for the $VERDICT verdict, labelled $held and waiting on the owner"
+    # A human verdict always turns auto-merge off, held or not: a passing
+    # check must not merge a PR whose question the owner hasn't answered.
+    if [[ "$VERDICT" == "human" ]]; then
+      disable_auto_merge "$REPO" "$PR"
+      msg="PR #$PR: no fix or @-mention for the human verdict, labelled $held and waiting on the owner; auto-merge turned off"
+    else
+      msg="PR #$PR: no follow-up for the $VERDICT verdict, labelled $held and waiting on the owner"
+    fi
     log "$msg"
     summary "$msg"
     exit 0
