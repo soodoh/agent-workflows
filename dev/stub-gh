@@ -35,9 +35,10 @@
 # stub reads stdin and appends ` <<< ` and the payload; with `--body-file F`
 # it appends ` <<< ` and the contents of F (newlines as `\n` in both). Trailing
 # newlines are removed from both payloads, so an expected log line never ends
-# in `\n`. Stdin is read for nothing else; `--body-file -` is an error, since gh would read
-# stdin there. dev/test.sh runs scripts with stdin from /dev/null, so a script
-# that reads stdin where it shouldn't gets nothing rather than hanging.
+# in `\n`. Stdin is read for nothing else; `--body-file -` is an error, since
+# gh would read stdin there. dev/test.sh runs scripts with stdin from
+# /dev/null, so a script that reads stdin where it shouldn't gets nothing
+# rather than hanging.
 #
 # A call with no matching fixture is logged as `UNMATCHED <call line>`, printed
 # to stderr, and exits 127. A broken setup is logged as `STUB-ERROR <message>`,
