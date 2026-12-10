@@ -107,6 +107,10 @@ jobs:
 
             This run is unattended. ${{ inputs.reason != 'owner-replied' && 'This is the first pass. Do steps 1 to 3, then do step 4 ("Quiz the user") by posting the numbered breakdown as a comment on the spec and following the unattended rules for asking. Do not publish any tickets in this run.' || 'This is a later pass: the owner replied to your draft breakdown on the spec. Read the comments since your draft. If the owner approved the breakdown (with or without small edits), publish it now (step 5). If the owner asked for changes, revise the draft, post it again and wait as before, without publishing.' }}
 
+            When you draft the breakdown:
+            - Besides logical dependencies, find tickets that will edit the same files or make the same one-way decision (a format or version bump, a migration, a shared contract or schema). Chain each such group in ticket order: every ticket after the first is blocked by the one before it, so only one of them is startable at a time. Tickets that share nothing stay unchained.
+            - Give the reason on the ticket's "Blocked by" line, for example "T2 (same backup-format files)", so the owner approves the edges with the breakdown.
+
             When you publish:
             - Create the tickets in dependency order as sub-issues of #${{ needs.gate.outputs.number }}, following docs/agents/issue-tracker.md.
             - Add every native blocking edge before you label a ticket. Add `ready-for-agent` to each ticket last, after its edges exist, because the label starts the implementer.
