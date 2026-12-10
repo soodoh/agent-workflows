@@ -101,9 +101,20 @@ jobs:
           pr: ${{ needs.gate.outputs.number }}
           setup-command: ${{ inputs.setup-command || vars.AGENT_SETUP_COMMAND || 'bun install --frozen-lockfile' }}
 
+      # A conflict fix waits in the queue above, and another fix may have rebased
+      # the PR by the time it starts. Skip the session when nothing conflicts.
+      - name: Check the conflict is still there
+        id: conflict
+        if: inputs.reason == 'conflict' && steps.setup.outputs.pr-open != 'false'
+        env:
+          GH_TOKEN: ${{ steps.setup.outputs.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ needs.gate.outputs.number }}
+        run: '"$AGENT_WORKFLOWS_DIR/scripts/check-conflict.sh"'
+
       - name: Fix
         id: claude
-        if: steps.setup.outputs.pr-open != 'false'
+        if: steps.setup.outputs.pr-open != 'false' && steps.conflict.outputs.mergeable != 'MERGEABLE'
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         env:
           ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}

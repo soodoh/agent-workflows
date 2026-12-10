@@ -63,24 +63,11 @@ unresolved_attempts() {
   printf '%s' "$unresolved"
 }
 
-# Print the PR's mergeable state, head, draft flag and labels once GitHub has computed
-# mergeability, or as UNKNOWN after the last try.
-pr_state() {
-  local json tries=0
-  while :; do
-    json="$(gh pr view "$1" -R "$REPO" --json mergeable,headRefOid,baseRefName,isDraft,labels)"
-    [[ "$(jq -r '.mergeable' <<<"$json")" != "UNKNOWN" ]] && break
-    ((++tries >= ${MERGEABLE_TRIES:-12})) && break
-    sleep "${MERGEABLE_WAIT:-5}"
-  done
-  printf '%s' "$json"
-}
-
 conflicting=()
 skipped=()
 failed=()
 for pr in $prs; do
-  json="$(pr_state "$pr")"
+  json="$(pr_view_settled "$REPO" "$pr" headRefOid,baseRefName,isDraft,labels)"
   [[ "$(jq -r '.mergeable' <<<"$json")" == "UNKNOWN" ]] && log "#$pr: mergeability still UNKNOWN; left for the next run"
   [[ "$(jq -r '.mergeable' <<<"$json")" == "CONFLICTING" ]] || continue
   [[ "$(jq -r '.isDraft' <<<"$json")" == "false" ]] || continue
