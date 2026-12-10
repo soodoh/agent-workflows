@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The owner replied on an issue or PR labelled agent-waiting: remove the label
-# and re-run the stage that was waiting, telling it the owner replied.
+# and resume the stage that was waiting (on a Renovate PR, file an upgrade
+# issue instead), telling it the owner replied.
 #
 # On an agent PR (escalated by escalate, or one whose session asked the
 # owner), the reply also takes the PR back from the owner: it removes
@@ -27,8 +28,9 @@
 # Environment:
 #   REPO, NUMBER, COMMENTER   the thread and who commented
 #   COMMENT_ID                the comment that woke this run; its body is the
-#                             decision on a Renovate PR (default: the owner's
-#                             latest conversation comment on the PR)
+#                             decision on a Renovate PR, unless someone but the
+#                             owner edited it (default: the owner's latest
+#                             unedited conversation comment on the PR)
 #   AUTO_MERGE=true           turn auto-merge back on for an agent PR (default off)
 #   DRY_RUN=1                 print the stage without writing
 #   GH_TOKEN                  Agent App token: issues, actions, pull_requests and
@@ -36,7 +38,7 @@
 # Output: stage=<fix|to-tickets|triage|implement|upgrade-issue>. Exit 0 when
 # there is nothing to do or the stage completed (a failed link comment only
 # warns); non-zero when a read or a required write fails, COMMENT_ID is not a
-# number, or no owner comment can be found.
+# number, or no unedited owner comment can be found.
 set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -82,17 +84,17 @@ if [[ "$stage" == "upgrade-issue" ]]; then
   else
     if [[ -n "${COMMENT_ID:-}" ]]; then
       [[ "$COMMENT_ID" =~ ^[0-9]+$ ]] || die "COMMENT_ID is not a number: $COMMENT_ID"
-      decision="$(gh api "repos/$REPO/issues/comments/$COMMENT_ID" --jq '.body')"
-    else
-      decision="$(owner_last_comment_body "$REPO" "$NUMBER")"
     fi
-    [[ -n "$decision" ]] || die "no owner comment found on #$NUMBER to use as the decision"
+    # The comment must be the owner's and not edited by anyone else (the guard
+    # owner-comments.sh applies), since its text becomes an implement brief.
+    decision="$(owner_comment_body "$REPO" "$NUMBER" "${COMMENT_ID:-}")" ||
+      die "could not read the comments on #$NUMBER"
+    [[ -n "$decision" ]] || die "no unedited owner comment found on #$NUMBER to use as the decision"
     body_file="$(mktemp)"
     printf '%s\n' "$decision" >"$body_file"
     # A failed filing stops the script before the labels come off, so the owner
     # can reply again.
-    issue_url="$(file_upgrade_issue "$REPO" "$pr_url" "$(jq -r '.title' <<<"$json")" "$body_file" decision)" ||
-      { rm -f "$body_file"; die "could not file the upgrade issue for $pr_url"; }
+    issue_url="$(file_upgrade_issue "$REPO" "$pr_url" "$(jq -r '.title' <<<"$json")" "$body_file" decision)" || issue_url=""
     rm -f "$body_file"
     [[ -n "$issue_url" ]] || die "could not file the upgrade issue for $pr_url"
     # A failed comment must not fail the step: the issue exists, so a re-run files nothing more.

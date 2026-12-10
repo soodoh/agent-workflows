@@ -834,6 +834,8 @@ t_respond_renovate_pr_files_the_upgrade_issue() {
   expect_output 'stage=upgrade-issue'
   expect_call "issue create -R soodoh/example --title Upgrade jsdom to v31 --body-file * --label enhancement --label ready-for-agent <<< ${renovate_issue_body}> Go ahead, but keep the old option.\n> \n> ## Out of Scope\n> the docs\n> \n> \`\`\`\n> ## Non-Goals\n> \`\`\`"
   expect_call_count 1 'issue create *'
+  expect_call_count 1 'api graphql *'
+  expect_no_call 'api repos/soodoh/example/issues/comments/*'
   expect_call 'pr comment 7 -R soodoh/example --body Your reply is filed as https://github.com/soodoh/example/issues/20 *'
   expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human'
   expect_no_call 'workflow run *'
@@ -844,7 +846,7 @@ t_respond_renovate_pr_files_the_upgrade_issue() {
     fail "filing not reported in the step summary"
 }
 
-# Without COMMENT_ID (a manual run) the owner's latest comment is the decision.
+# Without COMMENT_ID (a manual run) the owner's latest unedited comment is the decision.
 t_respond_renovate_pr_without_comment_id_quotes_the_latest_owner_comment() {
   fixtures respond-renovate-latest respond-renovate-pr
   run scripts/respond.sh "${respond_env[@]}"
@@ -870,7 +872,7 @@ t_respond_renovate_pr_with_an_open_issue_files_nothing() {
   expect_status 0
   expect_no_call 'issue create *'
   expect_no_call 'pr comment *'
-  expect_no_call 'api repos/soodoh/example/issues/comments/*'
+  expect_no_call 'api graphql *'
   expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human'
   has_line "$CASE_DIR/summary" 'Upgrade issue #20 already open for https://github.com/soodoh/example/pull/7; filed nothing.' ||
     fail "existing issue not reported in the step summary"
@@ -900,7 +902,36 @@ t_respond_renovate_pr_without_an_owner_comment_files_nothing() {
   fixtures respond-renovate-no-owner-comment respond-renovate-pr
   run scripts/respond.sh "${respond_env[@]}"
   expect_status 1
-  expect_stderr '::error::no owner comment found on #7*'
+  expect_stderr '::error::no unedited owner comment found on #7*'
+  expect_no_call 'issue create *'
+  expect_no_call 'issue edit *'
+}
+
+# Someone else can edit the owner's comment and keep its author, so a comment
+# whose last editor isn't the owner is no decision (the rule of owner-comments.sh).
+t_respond_renovate_pr_refuses_a_comment_edited_by_someone_else() {
+  fixtures respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=98
+  expect_status 1
+  expect_stderr '::error::no unedited owner comment found on #7*'
+  expect_no_call 'issue create *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'issue edit *'
+}
+
+t_respond_renovate_pr_accepts_a_comment_edited_by_the_owner() {
+  fixtures respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=97
+  expect_status 0
+  expect_call "issue create -R soodoh/example --title Upgrade jsdom to v31 --body-file * --label enhancement --label ready-for-agent <<< ${renovate_issue_body}> Edited by the owner."
+}
+
+# A failed read is reported as one, not as a missing comment.
+t_respond_renovate_pr_fails_when_the_comments_cannot_be_read() {
+  fixtures respond-renovate-read-fails respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}"
+  expect_status 1
+  expect_stderr '::error::could not read the comments on #7*'
   expect_no_call 'issue create *'
   expect_no_call 'issue edit *'
 }

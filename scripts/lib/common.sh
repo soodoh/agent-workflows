@@ -433,13 +433,36 @@ owner_last_comment_at() {
     tail -n 1
 }
 
-# owner_last_comment_body REPO NUMBER: body of the owner's latest conversation
-# comment on an issue or PR, or nothing if there is none.
-owner_last_comment_body() {
-  local last
-  last="$(gh api --paginate "repos/$1/issues/$2/comments?per_page=100" \
-    --jq ".[] | select((.user.login | ascii_downcase) == \"$(lower "$AGENT_OWNER")\") | .body | tojson" |
-    tail -n 1)"
+# owner_comment_body REPO NUMBER [COMMENT_ID]: body of one of the owner's
+# conversation comments on an issue or PR, or nothing if there is none: the one
+# with database id COMMENT_ID (a number), or the latest. Like owner-comments.sh,
+# it reads through GraphQL and skips a comment whose last editor isn't the
+# owner, since someone else can edit the owner's comment and keep its author.
+# Fails when the read fails.
+owner_comment_body() {
+  local repo="$1" number="$2" id="${3:-}" owner out last pick=""
+  owner="$(lower "$AGENT_OWNER")"
+  [[ -z "$id" ]] || pick=" | select(.databaseId == $id)"
+  # shellcheck disable=SC2016 # $owner, $name etc. are GraphQL variables, not shell
+  local query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    issueOrPullRequest(number: $number) {
+      ... on Issue { comments(first: 100, after: $endCursor) { ...page } }
+      ... on PullRequest { comments(first: 100, after: $endCursor) { ...page } }
+    }
+  }
+}
+fragment page on IssueCommentConnection {
+  pageInfo { hasNextPage endCursor }
+  nodes { databaseId author { login } editor { login } body }
+}'
+  out="$(gh api graphql --paginate \
+    -F owner="${repo%%/*}" -F name="${repo##*/}" -F number="$number" -f query="$query" \
+    --jq ".data.repository.issueOrPullRequest.comments.nodes[]
+      | select((.author.login | ascii_downcase) == \"$owner\"
+        and (.editor == null or (.editor.login | ascii_downcase) == \"$owner\"))$pick
+      | .body | tojson")" || return 1
+  last="$(tail -n 1 <<<"$out")"
   [[ -z "$last" ]] || jq -r '.' <<<"$last"
 }
 

@@ -1,3 +1,3 @@
-match: api --paginate repos/soodoh/example/issues/7/comments?per_page=100 --jq *
+match: api graphql --paginate -F owner=soodoh -F name=example -F number=7 -f query=* --jq *
 ---
-[{"user": {"login": "soodoh-agent[bot]"}, "body": "bot note"}]
+{"data": {"repository": {"issueOrPullRequest": {"comments": {"nodes": [{"databaseId": 1, "author": {"login": "soodoh-agent"}, "editor": null, "body": "bot note"}, {"databaseId": 2, "author": {"login": "soodoh"}, "editor": {"login": "someone"}, "body": "tampered"}]}}}}}

@@ -1,3 +1,0 @@
-match: api repos/soodoh/example/issues/comments/99 --jq .body
----
-{"body": "Go ahead, but keep the old option.\r\n\r\n## Out of Scope\r\nthe docs\r\n\r\n```\r\n## Non-Goals\r\n```"}

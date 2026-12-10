@@ -96,7 +96,7 @@ renovate_uses_only() {
 # is a Renovate PR that only bumps `uses:` refs (see renovate_uses_only).
 # The override's human verdict is the owner's to merge, not to answer, so it
 # doesn't take the Renovate reply path (agent-waiting, an upgrade issue).
-override=false
+protected_override=false
 if [[ "$VERDICT" == "pass" && -n "$PROTECTED_PATHS" ]]; then
   files="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename')"
   hit="" hit_prefix=""
@@ -109,7 +109,7 @@ if [[ "$VERDICT" == "pass" && -n "$PROTECTED_PATHS" ]]; then
     if [[ "$KIND" == "renovate" && "${RENOVATE_USES_EXEMPT:-false}" == "true" ]] && renovate_uses_only; then
       SUMMARY="Renovate changes only \`uses:\` refs under ${prefixes[*]}. Review: ${SUMMARY:-passed}"
     else
-      VERDICT=human override=true
+      VERDICT=human protected_override=true
       SUMMARY="Changes $hit_prefix (e.g. $hit), which needs the owner. Review: ${SUMMARY:-passed}"
     fi
   fi
@@ -246,7 +246,7 @@ case "$VERDICT" in
   human)
     # Only the model's own human verdict gets the Renovate reply path.
     reply=reply
-    [[ "$override" == "true" ]] && reply=""
+    [[ "$protected_override" == "true" ]] && reply=""
     escalate "$REPO" "$PR" "agent review needs a human decision on this PR: $SUMMARY" "$reply"
     ;;
   changes)

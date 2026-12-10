@@ -1,0 +1,3 @@
+match: api graphql --paginate -F owner=soodoh -F name=example -F number=7 -f query=* --jq *
+exit: 1
+stderr: HTTP 502
