@@ -211,7 +211,7 @@ jobs:
       # the comment carries no NO_PR_MARKER. ready-for-agent stays, so the daily
       # sweep retries the issue.
       - name: Report a failed setup
-        if: needs.implement.outputs.setup-outcome == 'failure'
+        if: always() && needs.implement.outputs.setup-outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
