@@ -88,8 +88,10 @@ case "$VERDICT" in
       else
         pr_title="$(gh pr view "$PR" -R "$REPO" --json title --jq '.title')"
         issue_url="$(file_upgrade_issue "$REPO" "$PR" "$pr_title" "${BODY_FILE:-/dev/null}")"
+        # A failed comment must not fail the step: the issue exists, so a re-run files nothing more.
         gh pr comment "$PR" -R "$REPO" \
-          --body "Agent review found a migration this upgrade needs, so it is filed as $issue_url for an agent to implement. This PR stays blocked until Renovate closes it." >/dev/null
+          --body "Agent review found a migration this upgrade needs, so it is filed as $issue_url for an agent to implement. This PR stays blocked until Renovate closes it." >/dev/null ||
+          warn "could not link $issue_url on PR #$PR"
         summary "Filed upgrade issue $issue_url for $pr_url."
       fi
     elif [[ "$KIND" != "agent" ]]; then

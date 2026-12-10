@@ -232,18 +232,14 @@ demote_headings() { sed -E 's/^(#{1,6})([[:space:]])/\1##\2/'; }
 # file_upgrade_issue REPO PR PR_TITLE BODY_FILE: open an issue for implement to
 # upgrade the dependency a Renovate PR bumps; prints the issue URL.
 file_upgrade_issue() {
-  local repo="$1" pr="$2" pr_title="$3" body_file="$4" url file
-  url="https://github.com/$repo/pull/$pr"
-  file="$(mktemp)"
+  local repo="$1" pr="$2" pr_title="$3" body_file="$4"
   {
-    printf 'Renovate PR: %s\n\n' "$url"
+    printf 'Renovate PR: https://github.com/%s/pull/%s\n\n' "$repo" "$pr"
     printf 'The bump and the migration happen together on an agent branch: implement bumps the dependency itself, and Renovate then closes its own PR. Do not push to the Renovate branch.\n\n'
     printf '### Review findings\n\n'
     if [[ -s "$body_file" ]]; then demote_headings <"$body_file"; fi
-  } >"$file"
-  gh issue create -R "$repo" --title "$(upgrade_title "$pr_title")" --body-file "$file" \
+  } | gh issue create -R "$repo" --title "$(upgrade_title "$pr_title")" --body-file - \
     --label enhancement --label "$LABEL_READY"
-  rm -f "$file"
 }
 
 # agent_app_slug: the Agent App's slug, from its bot login.
