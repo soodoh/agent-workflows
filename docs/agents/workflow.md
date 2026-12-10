@@ -17,8 +17,13 @@
     - A fix run records a source that a review finding supplied and that it cites in the PR body.
     - This covers facts checked against vendor docs only. It doesn't change the admission rule of `actions-behaviour.md` or the probe rule below.
   - For a question about how Actions behaves that the GitHub docs and `actions-behaviour.md` don't settle, if **the ticket already asks for `.github/` changes**, you may probe, because a probe workflow counts as editing `.github/`.
-    - Push a throwaway workflow that uses no secrets to an `agent/<n>-probe` branch, triggered by `on: push` for that branch. `workflow_dispatch` only works for workflows on the default branch.
-    - Don't open a PR from that branch, and delete the branch afterwards.
+    - Probe only in `soodoh/agent-workflows`, never in a consumer repo (`openfit`, `openbudget`, `openstudy`).
+    - Push a throwaway workflow to an `agent/<n>-probe` branch, triggered by `on: push` for that branch. `workflow_dispatch` only works for workflows on the default branch. A branch with no PR runs its workflow unreviewed, and the implement and fix token has workflows write, so the probe must not be able to raise its own scopes. It must:
+      - declare top-level `permissions: {}` and no job-level `permissions:`;
+      - trigger only on `push` to its own `agent/<n>-probe` branch, with no `pull_request_target`, `workflow_run` or other trigger;
+      - use no `environment:`, no secrets, no `id-token`, and no job-level `uses:` of a reusable workflow (step-level `uses:` of actions such as `actions/checkout` is fine);
+      - set `timeout-minutes` on every job.
+    - Don't open a PR from that branch. Delete the branch in the same session, and link the probe's run URLs in the run notes.
     - Put the result table in the PR body, and add the fact with its evidence link to `actions-behaviour.md` in the same PR.
     - If the ticket doesn't ask for `.github/` changes, don't probe. State the assumption and the open question in the PR body and file a follow-up.
     - Triage can't push. When the ticket asks for `.github/` changes, triage names the open question in the agent brief for the implementer to probe. Otherwise triage notes the open question in the brief for the implementer to carry into the PR body and a follow-up.
