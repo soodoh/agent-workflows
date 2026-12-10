@@ -61,3 +61,21 @@ Claude Code and GitHub API behaviour this repo depends on. A fact is admitted on
 
 **Source.**
 - The Agent SDK TypeScript reference (https://code.claude.com/docs/en/agent-sdk/typescript): on both `SDKResultMessage` variants, *"`permission_denials: SDKPermissionDenial[];`"*; *"`type SDKPermissionDenial = { tool_name: string; tool_use_id: string; tool_input: Record<string, unknown>; auto_mode_unchecked?: "no_check_in_session" | "no_verdict"; };`"*; and, in the `SDKPermissionDeniedMessage` section, *"`permission_denials` on the result message is the authoritative record."* Checked during triage of [#254](https://github.com/soodoh/agent-workflows/issues/254) on 2026-12-10, and again while implementing it the same day.
+
+## `mergeable` is null while GitHub computes it
+
+**Fact.** A pull request's `mergeable` can read `null` (`UNKNOWN` in `gh pr view --json mergeable`) while GitHub computes it in the background; a later read returns `true` or `false`. A script that decides on mergeability must poll past `UNKNOWN` (`pr_view_settled` in `scripts/lib/common.sh` does) rather than act on one read. Whether a merge into the base resets the value to `null` is not documented and was not checked.
+
+**Source.**
+- GitHub REST docs, "Get a pull request" (https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request): *"The value of the mergeable attribute can be true, false, or null. If the value is null, then GitHub has started a background job to compute the mergeability. After giving the job time to complete, resubmit the request. When the job finishes, you will see a non-null value for the mergeable attribute in the response."* Quoted in the triage brief of [#176](https://github.com/soodoh/agent-workflows/issues/176) and checked again against the page on 2026-12-10 while implementing it.
+
+## Claude Code command hooks: environment, blocking and parallel runs
+
+**Fact.** A `PreToolUse` command hook inherits the Claude Code process's environment (so `gh` in a hook sees the session's `GH_TOKEN` and `GH_REPO`) and runs in the current directory. Without `args`, its `command` string runs through `sh -c`. Exit code 2 blocks the tool call and returns the hook's stderr to the model. All hooks that match an event run in parallel. A command hook may run for 600 seconds by default.
+
+**Source.** The Claude Code hooks reference (https://code.claude.com/docs/en/hooks), read on 2026-12-10 while implementing [#241](https://github.com/soodoh/agent-workflows/issues/241) and [#247](https://github.com/soodoh/agent-workflows/issues/247):
+- Common input fields: *"A hook process inherits the parent environment, apart from the `OTEL_*` exporter variables that Claude Code removes from every subprocess it spawns and, when `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` is set to `1`, the variables it strips."*
+- Exec form and shell form: *"Shell form runs when `args` is absent. The `command` string is passed to a shell: `sh -c` on macOS and Linux, …"*
+- Exit code 2: *"Exit with code 2 to block the action. On events that can block, Claude Code stops the action: a `PreToolUse` hook blocks the tool call, for example, …"* and *"The message that comes with the block is your hook's stderr."*
+- Hook handler fields: *"When an event fires, its matching hooks run in parallel."* and *"Handlers run in the current directory with Claude Code's environment."*
+- Timeouts: *"By default, a `command`, `http`, or `mcp_tool` hook can run for 600 seconds, …"*

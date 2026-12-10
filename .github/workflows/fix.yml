@@ -1,7 +1,9 @@
 name: fix
 
 # Push follow-up commits to an agent PR: address agent review findings, CI
-# failures, or the owner's reply. Started by workflow_dispatch on main.
+# failures, the owner's reply, or a conflict with main (which also covers a PR
+# behind main that GitHub refused to update). Started by workflow_dispatch on
+# main.
 
 on:
   workflow_call:
@@ -11,7 +13,7 @@ on:
         type: string
         required: true
       reason:
-        description: review, ci, or owner.
+        description: review, ci, owner or conflict.
         type: string
         required: true
       setup-command:
@@ -72,7 +74,9 @@ jobs:
     needs: gate
     if: needs.gate.outputs.ok == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    # Setup, the session (capped at 50 minutes below) and the two short steps
+    # after it, with room for a slow setup. Was 120 before the session cap.
+    timeout-minutes: 70
     environment:
       name: agents
       deployment: false
@@ -90,6 +94,7 @@ jobs:
       setup-outcome: ${{ steps.setup.outcome }}
       session-outcome: ${{ steps.claude.outcome }}
       pr-open: ${{ steps.setup.outputs.pr-open }}
+      mergeable: ${{ steps.conflict.outputs.mergeable }}
     steps:
       - name: Set up the agent
         id: setup
@@ -111,10 +116,18 @@ jobs:
           # The PR may have merged or closed while this run waited in the queue.
           pr: ${{ needs.gate.outputs.number }}
           setup-command: ${{ inputs.setup-command || vars.AGENT_SETUP_COMMAND || 'bun install --frozen-lockfile' }}
+          # It may also merge or close during the session: refuse a push then,
+          # which would recreate the deleted branch with no PR.
+          block-closed-pr-push: "true"
+          block-conflict-marker-push: "true"
 
       # A conflict fix waits in the queue above, and another fix may have rebased
-      # the PR by the time it starts. Skip the session when nothing conflicts.
-      - name: Check the conflict is still there
+      # the PR by the time it starts. Skip the session when the PR is mergeable
+      # (MERGEABLE). The exception is a PR the unblock sweep handed here because
+      # GitHub refused to update it (the base changed workflow files): while its
+      # head is still behind its base, check-conflict.sh prints BEHIND instead,
+      # so it still gets its rebase.
+      - name: Check the PR still conflicts or is behind
         id: conflict
         if: inputs.reason == 'conflict' && steps.setup.outputs.pr-open != 'false'
         env:
@@ -141,8 +154,16 @@ jobs:
           HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
         run: '"$AGENT_WORKFLOWS_DIR/scripts/check-head.sh"'
 
+      # The session pushes and posts its run notes with the setup token, which
+      # expires an hour after agent-setup mints it and isn't refreshed. Setup
+      # and the checks above took at most 2 minutes 22 seconds from the token mint
+      # to the session start in 232 recent runs (#166), so a 50-minute cap ends the
+      # session with the token still valid and margin for a slow setup. A
+      # session stopped here fails this step; the steps below still run (if:
+      # always()), and so do the jobs after this one, which mint their own tokens.
       - name: Fix
         id: claude
+        timeout-minutes: 50
         if: steps.setup.outputs.pr-open != 'false' && steps.conflict.outputs.mergeable != 'MERGEABLE' && steps.head.outputs.moved != 'true'
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         env:
@@ -157,12 +178,16 @@ jobs:
           prompt: |
             You are on the branch `${{ needs.gate.outputs.head_ref }}` of PR #${{ needs.gate.outputs.number }}, which you opened earlier. Read the PR and the issue it closes first: `gh pr view ${{ needs.gate.outputs.number }} --comments`.
 
+            This session is stopped 50 minutes after it starts, because the token you push with expires soon after, and a stopped session loses the work it hasn't pushed. Run `date -u` now to note the start time, check it as you go, and leave enough time to push, update the PR body and post your run notes before then.
+
+            The owner may merge or close this PR while you work, and a push after that would recreate its deleted branch. Check its state with `gh pr view ${{ needs.gate.outputs.number }} --json state --jq .state` before you rebase or do any other work, and again right before the push in step 2 and the PR body edit in step 3 below. If it prints anything other than `OPEN`, stop: push nothing, don't edit the PR body, and post your run notes on PR #${{ needs.gate.outputs.number }} saying it merged or closed during this run. A push hook also refuses `git push` once the PR isn't open.
+
             Before you reproduce failures, address findings or run any checks, run `git fetch origin main`. If `origin/main` is not an ancestor of `HEAD` (`git merge-base --is-ancestor origin/main HEAD` fails), rebase onto `origin/main`, so the checks run against the base you will push on. Resolve each conflict keeping both changes, and follow the repo's AGENTS.md for anything numbered, such as migrations. Then do the work below.
 
             ${{ inputs.reason == 'review' && 'The agent review asked for changes. Its findings are in the latest PR comment that starts with "## Agent review". If the comment has a "## Previous findings" section, skip the findings it marks resolved. Address the new findings and the previous findings not marked resolved, or reply on the PR explaining why a finding should not change.' || '' }}
             ${{ inputs.reason == 'ci' && 'CI failed on the head of this branch. Find the failed run with `gh run list --branch "$(git branch --show-current)" --status failure --limit 3`, read the failures with `gh run view <run-id> --log-failed`, reproduce them locally on the rebased branch, and fix the cause. If the failure no longer reproduces after the rebase, still run the checks, push the rebased branch with `git push --force-with-lease`, and say so in your run notes. Do not skip, disable or weaken tests or checks to make CI pass.' || '' }}
             ${{ inputs.reason == 'owner' && 'The owner replied on this PR. Read the latest comments and your handoff note, then do what the owner asked.' || '' }}
-            ${{ inputs.reason == 'conflict' && 'This PR conflicts with main, usually because a sibling PR merged first. Run `git fetch origin main` and rebase onto `origin/main`. Resolve each conflict keeping both changes, and follow the repo''s AGENTS.md for anything numbered, such as migrations. Then run the checks again.' || '' }}
+            ${{ inputs.reason == 'conflict' && 'This PR conflicts with main, usually because a sibling PR merged first, or it is behind main and GitHub refused to update it because main changed workflow files. Either way, run `git fetch origin main` and rebase onto `origin/main`. Resolve each conflict keeping both changes, and follow the repo''s AGENTS.md for anything numbered, such as migrations. Then run the checks again.' || '' }}
 
             Whenever this run rebases onto `origin/main`, for any reason and including the rebase at the start of this run, new rules may arrive with `main`, and the review will hold the PR to them. Run `git fetch origin main` and record the old base with `git merge-base HEAD origin/main` before the rebase command: after the rebase, that command returns `origin/main` itself, so you can't recompute the old base from `HEAD`. Then, once you have rebased and if `main` had moved, read `git diff <old-base> origin/main -- AGENTS.md CLAUDE.md CODING_STANDARDS.md GLOSSARY.md docs/`, plus any other file the repo's AGENTS.md tells you to follow. Paths that don't exist in this repo are fine. Check the PR's whole diff, not just the conflict hunks, against each new or changed rule, and fix what breaks one before you run the checks and push. In your run notes, say which new rules you applied, or that the steering docs didn't change.
 
@@ -191,12 +216,16 @@ jobs:
           token: ${{ steps.setup.outputs.token }}
 
   # Runs in its own job with a freshly minted token: the setup token expires
-  # an hour after it is minted, and a session can run longer than that. It runs
+  # an hour after it is minted, and the session alone may use 50 minutes of
+  # that (its cap, above). It runs
   # for a conflict fix whenever the fix job's setup succeeded, whatever the
-  # session's outcome.
+  # session's outcome, except when the mergeability check skipped the session
+  # because the PR was already mergeable (mergeable=MERGEABLE): nothing tried a
+  # rebase, so there is nothing to hand to the owner. A failed or skipped check
+  # leaves the output empty, and the job runs.
   escalate-conflict:
     needs: [gate, fix]
-    if: always() && inputs.reason == 'conflict' && needs.fix.outputs.setup-outcome == 'success'
+    if: always() && inputs.reason == 'conflict' && needs.fix.outputs.setup-outcome == 'success' && needs.fix.outputs.mergeable != 'MERGEABLE'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:

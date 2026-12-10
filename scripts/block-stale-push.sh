@@ -12,14 +12,12 @@
 # Anything that isn't a `git push` passes. If the fetch fails the push passes
 # too, with a note: a network blip must not stall the run.
 set -euo pipefail
+# shellcheck source=lib/push-hook.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/push-hook.sh"
 
-command="$(jq -r '.tool_input.command // empty')"
-
-# `git push` where a command starts (the start, or after `&&`, `||`, `;`, `|`, `(` or a newline),
-# with options such as `-C dir` or `-c k=v` before it. Words inside a commit message or PR body don't match.
-nl=$'\n'
-push_re="(^|[;&|(${nl}])[[:space:]]*git([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+push([[:space:];&|)]|\$)"
-[[ "$command" =~ $push_re ]] || exit 0
+# A push is detected as lib/push-hook.sh's is_git_push says: words inside a
+# commit message or PR body don't match.
+is_git_push "$(hook_command)" || exit 0
 
 if ! git fetch -q origin main; then
   echo "block-stale-push: 'git fetch origin main' failed; letting the push through unchecked." >&2

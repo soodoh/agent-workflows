@@ -79,6 +79,9 @@ jobs:
       # A sibling merge can leave an open agent PR conflicting (send it back
       # to fix for a rebase) or behind its base (strict required checks block
       # the merge; bring one ready PR up to date with `gh pr update-branch`).
+      # When GitHub refuses that update because the base changed workflow files
+      # (this token has no workflows permission), the PR goes to fix with
+      # reason=conflict for a rebase instead.
       - name: Rebase conflicting agent PRs and update one that is behind
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}

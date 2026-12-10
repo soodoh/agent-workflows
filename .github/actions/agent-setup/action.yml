@@ -78,6 +78,12 @@ inputs:
   block-stale-push:
     description: Add a PreToolUse hook that blocks git push while origin/main has commits HEAD lacks (scripts/block-stale-push.sh). Only implement sets it.
     default: "false"
+  block-closed-pr-push:
+    description: Add a PreToolUse hook that blocks git push once the PR named by the pr input is no longer open (scripts/block-closed-pr-push.sh). Needs the pr input. Only fix sets it.
+    default: "false"
+  block-conflict-marker-push:
+    description: Add a PreToolUse hook that blocks git push while the branch's changes carry a leftover merge-conflict marker line (scripts/block-conflict-marker-push.sh). Implement and fix set it.
+    default: "false"
 
 outputs:
   token:
@@ -250,6 +256,9 @@ runs:
       shell: bash
       env:
         BLOCK_STALE_PUSH: ${{ inputs.block-stale-push }}
+        BLOCK_CLOSED_PR_PUSH: ${{ inputs.block-closed-pr-push }}
+        BLOCK_CONFLICT_MARKER_PUSH: ${{ inputs.block-conflict-marker-push }}
+        PR: ${{ inputs.pr }}
       run: |
         # Only these models can be selected, by flag, setting, alias or subagent.
         # A -p session ends when the model stops, and background commands and
@@ -275,13 +284,32 @@ runs:
           }
         }
         EOF
-        # Implement sessions also get a hook that blocks `git push` while origin/main
-        # is not an ancestor of HEAD.
-        if [[ "$BLOCK_STALE_PUSH" == "true" ]]; then
-          hook="$(cd "$GITHUB_ACTION_PATH/../../.." && pwd)/scripts/block-stale-push.sh"
-          jq --arg cmd "$hook" '.hooks.PreToolUse = [{matcher: "Bash", hooks: [{type: "command", command: $cmd}]}]' \
+        # PreToolUse hooks on Bash that can refuse a `git push` (each exits 2 to
+        # block it). Each is appended, never overwriting another, so a session
+        # gets every hook it asks for; Claude Code runs them all.
+        #   block-stale-push (implement): origin/main is not an ancestor of HEAD.
+        #   block-closed-pr-push (fix): the PR is no longer open. The PR number
+        #     is written into the command here, so the session can't change it.
+        #   block-conflict-marker-push (implement, fix): the branch's changes
+        #     carry a leftover merge-conflict marker line.
+        scripts="$(cd "$GITHUB_ACTION_PATH/../../.." && pwd)/scripts"
+        add_hook() {
+          jq --arg cmd "$1" '.hooks.PreToolUse += [{matcher: "Bash", hooks: [{type: "command", command: $cmd}]}]' \
             /etc/claude-code/managed-settings.json | sudo tee /etc/claude-code/managed-settings.json.new >/dev/null
           sudo mv /etc/claude-code/managed-settings.json.new /etc/claude-code/managed-settings.json
+        }
+        if [[ "$BLOCK_STALE_PUSH" == "true" ]]; then
+          add_hook "$scripts/block-stale-push.sh"
+        fi
+        if [[ "$BLOCK_CLOSED_PR_PUSH" == "true" ]]; then
+          if [[ ! "$PR" =~ ^[0-9]+$ ]]; then
+            echo "::error::block-closed-pr-push needs the pr input set to a PR number (got '$PR')."
+            exit 1
+          fi
+          add_hook "$scripts/block-closed-pr-push.sh $PR"
+        fi
+        if [[ "$BLOCK_CONFLICT_MARKER_PUSH" == "true" ]]; then
+          add_hook "$scripts/block-conflict-marker-push.sh"
         fi
         jq . /etc/claude-code/managed-settings.json >/dev/null
 
