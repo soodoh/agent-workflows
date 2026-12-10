@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Publish a review verdict: a PR comment, the agent-review check run on the
-# head SHA, then the follow-up (dispatch fix, or hand the PR to the owner).
+# head SHA, then the follow-up (dispatch fix, hand the PR to the owner, or file
+# an upgrade issue for a Renovate PR).
 #
 # Environment:
 #   REPO, PR, HEAD_SHA   the pull request and the commit that was reviewed
