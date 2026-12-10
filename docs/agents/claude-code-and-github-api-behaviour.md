@@ -20,3 +20,10 @@ Claude Code and GitHub API behaviour this repo depends on. A fact is admitted on
 **Source.**
 - [soodoh/openstudy#217](https://github.com/soodoh/openstudy/pull/217) at SHA `24ac194`: "PR title" shows `CANCELLED` (started 04:16:08Z) next to `SUCCESS` (started 04:16:26Z). Read with `gh pr view 217 -R soodoh/openstudy --json statusCheckRollup` during triage of [#111](https://github.com/soodoh/agent-workflows/issues/111) on 2026-12-10.
 - The [#80 run notes](https://github.com/soodoh/agent-workflows/issues/80#issuecomment-7574948025).
+
+## App installation tokens expire after an hour
+
+**Fact.** A GitHub App installation access token expires one hour after it is minted. A step that runs more than an hour after `agent-setup` minted its token can't use that token; it has to mint a new one.
+
+**Source.**
+- GitHub's docs, "Generating an installation access token for a GitHub App" (https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app): *"The installation access token will expire after 1 hour."* Checked during triage of [#164](https://github.com/soodoh/agent-workflows/issues/164) on 2026-12-10, and again on 2026-12-10 while implementing it.
