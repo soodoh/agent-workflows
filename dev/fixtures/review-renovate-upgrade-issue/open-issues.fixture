@@ -1,0 +1,3 @@
+match: issue list -R soodoh/example --state open --limit 500 --json number,author,body
+---
+[{"number": 19, "author": {"login": "soodoh", "is_bot": false}, "body": "Renovate PR: https://github.com/soodoh/example/pull/7"}, {"number": 20, "author": {"login": "app/soodoh-agent", "is_bot": true}, "body": "Filed `ready-for-human` instead of `ready-for-agent`: the findings contain a line.\n\n---\n\nRenovate PR: https://github.com/soodoh/example/pull/7 \r\n\n### Review findings"}]

@@ -1,0 +1,4 @@
+match: issue comment 7 -R soodoh/example --body *
+exit: 1
+stderr: HTTP 502: bad gateway
+---

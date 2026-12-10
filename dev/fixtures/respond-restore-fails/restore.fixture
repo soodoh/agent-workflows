@@ -1,0 +1,4 @@
+match: issue edit 7 -R soodoh/example --add-label *
+exit: 1
+stderr: HTTP 502: bad gateway
+---

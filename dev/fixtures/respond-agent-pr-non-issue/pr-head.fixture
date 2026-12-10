@@ -1,0 +1,3 @@
+match: api repos/soodoh/example/pulls/7 --jq .head.ref
+---
+{"head": {"ref": "skills-sync"}}

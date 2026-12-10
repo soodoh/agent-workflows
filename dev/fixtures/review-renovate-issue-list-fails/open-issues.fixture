@@ -1,0 +1,4 @@
+match: issue list -R soodoh/example --state open --limit 500 --json number,author,body
+exit: 1
+stderr: HTTP 502: bad gateway
+---

@@ -1,0 +1,4 @@
+match: workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=owner
+exit: 1
+stderr: HTTP 403: Resource not accessible by integration
+---

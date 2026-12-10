@@ -2,11 +2,15 @@ name: respond
 
 # The owner commented on an issue or PR labelled agent-waiting. Remove the
 # label and dispatch the stage that was waiting (spec -> to-tickets,
-# untriaged -> triage, agent PR -> fix, otherwise implement). On an agent PR
-# it also removes ready-for-human from the PR and its issues, and turns
-# auto-merge back on unless the caller passes auto-merge: false. On an open
-# Renovate PR that review escalated, the reply files an upgrade issue for
-# implement (quoting the reply as the decision) and dispatches nothing.
+# untriaged -> triage, agent PR on an issue branch -> fix, otherwise
+# implement). On an agent PR it also removes ready-for-human from the PR and
+# its issues, unless the owner added it by hand. It never turns auto-merge on:
+# fix.yml does that after the session has acted on the reply. On an agent PR
+# off an issue branch it only removes agent-waiting. On an open Renovate PR
+# that review escalated, the reply files an upgrade issue for implement
+# (quoting the reply as the decision), or adds it to the open one, and
+# dispatches nothing. A failed dispatch puts the labels back and tells the
+# owner to reply again.
 
 on:
   workflow_call:
@@ -16,7 +20,7 @@ on:
         type: string
         required: true
       auto-merge:
-        description: Turn auto-merge back on when the owner replies on an agent PR. Off leaves the PR for the owner to merge or close.
+        description: Unused, kept so existing callers that pass it don't break. Auto-merge now comes back on in fix.yml (its auto-merge input), after the session has acted on the owner's reply.
         type: boolean
         default: true
     secrets:
@@ -59,8 +63,6 @@ jobs:
           permission-issues: write
           permission-pull-requests: write
           permission-actions: write
-          # gh pr merge --auto needs contents: write as well (see #52).
-          permission-contents: write
       - name: Resume the waiting stage
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
@@ -68,5 +70,4 @@ jobs:
           NUMBER: ${{ inputs.number }}
           COMMENTER: ${{ github.event.comment.user.login }}
           COMMENT_ID: ${{ github.event.comment.id }}
-          AUTO_MERGE: ${{ inputs.auto-merge }}
         run: respond.sh

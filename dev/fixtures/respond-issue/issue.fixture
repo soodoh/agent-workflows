@@ -1,0 +1,3 @@
+match: api repos/soodoh/example/issues/7
+---
+{"number": 7, "user": {"login": "soodoh"}, "body": "Do the thing.", "labels": [{"name": "ready-for-agent"}, {"name": "agent-waiting"}]}

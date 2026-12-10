@@ -16,14 +16,27 @@
 # fails it warns and dispatches fix anyway; the gate still guards it.
 # On an agent PR's terminal review it also files the review's follow_ups as
 # needs-triage issues, before the check run, held or not.
+# A Renovate PR with an open upgrade issue (open_issue_for_pr) is waiting on
+# that issue: any verdict but error publishes a failing check titled `Waiting
+# on upgrade issue #N` (comment heading too), turns auto-merge off and does
+# nothing else (no second issue, no label, no escalation), so a Renovate push
+# can't merge the bare bump while implement works the issue. If the issue
+# lookup fails, the script fails before the check run. A final pass on a
+# Renovate PR clears a stale escalation: it removes agent-waiting, and
+# ready-for-human, when the Agent App added that label last (latest_labeler),
+# so a later owner comment doesn't file an upgrade issue the PR no longer
+# needs. A failed read or removal only warns.
 #
 # Environment:
 #   REPO, PR, HEAD_SHA   the pull request and the commit that was reviewed
-#   KIND                 agent | renovate (who wrote the PR)
+#   KIND                 agent | renovate (who wrote the PR); renovate also reads the
+#                        repo's open issues, for the PR's upgrade issue
 #   VERDICT              pass | changes | human | error
 #   SUMMARY              one or two sentences for the check run
 #   BODY_FILE            markdown findings to post as the PR comment, and as the
-#                        upgrade issue body for a Renovate `changes` verdict (optional)
+#                        upgrade issue body for a Renovate `changes` verdict, less a
+#                        final `## Not part of this upgrade` section, which stays only
+#                        in the comment (see file_upgrade_issue) (optional)
 #   MAX_ROUNDS           "changes" rounds before escalating (default 2); only rounds
 #                        since the owner's latest PR comment count (review_failures)
 #   PROTECTED_PATHS      whitespace-separated path prefixes that always need the owner
@@ -127,6 +140,22 @@ case "$VERDICT" in
 esac
 [[ -n "$SUMMARY" ]] || SUMMARY="$title."
 
+# A Renovate PR whose upgrade issue is open is waiting on it: implement bumps
+# the dependency together with the migration on an agent branch, and Renovate
+# then closes this PR. Whatever this review says (a pass that reads the owner's
+# reply as settled, say), the bare bump must not merge meanwhile, so the check
+# fails and names the issue. A failed lookup stops the script before any check
+# run is posted; the missing required check blocks the merge too.
+upgrade_issue=""
+if [[ "$KIND" == "renovate" && "$VERDICT" != "error" ]]; then
+  upgrade_issue="$(open_issue_for_pr "$REPO" "https://github.com/$REPO/pull/$PR")" ||
+    die "could not list the open issues of $REPO to find the upgrade issue for PR #$PR"
+  if [[ -n "$upgrade_issue" ]]; then
+    conclusion=failure title="Waiting on upgrade issue #$upgrade_issue"
+    SUMMARY="Upgrade issue #$upgrade_issue is open and makes this upgrade on an agent branch, so this PR doesn't merge. Review ($VERDICT): $SUMMARY"
+  fi
+fi
+
 # Count earlier rounds before this run adds its own check run.
 prior="$(review_failures "$REPO" "$PR")"
 
@@ -208,9 +237,14 @@ fi
 # the PR between the two calls. (A pass that the protected-paths override turned
 # into human is handled after the check run, with the other escalating
 # verdicts.) A failed label read is reported, not fatal, as for the held-PR
-# rule below.
-if [[ "$VERDICT" == "pass" ]]; then
-  if ! labels="$(gh pr view "$PR" -R "$REPO" --json labels --jq '.labels[].name')"; then
+# rule below. A Renovate pass that waits on an upgrade issue publishes failure,
+# and the hold path after the check run turns auto-merge off. The labels read
+# here are reused below to clear a stale Renovate escalation.
+labels_read=0
+if [[ "$VERDICT" == "pass" && -z "$upgrade_issue" ]]; then
+  if labels="$(gh pr view "$PR" -R "$REPO" --json labels --jq '.labels[].name')"; then
+    labels_read=1
+  else
     warn "could not read the labels of PR #$PR; not checking whether the owner holds it"
     labels=""
   fi
@@ -229,6 +263,53 @@ jq -n --arg sha "$HEAD_SHA" --arg c "$conclusion" --arg t "$title" --arg s "$SUM
 
 summary "agent-review on $HEAD_SHA: $conclusion ($VERDICT). Earlier failed rounds: $prior."
 
+# The upgrade issue is the next step for a Renovate PR that has one: no second
+# issue, no label, no escalation, no ping. Only auto-merge (which Renovate's
+# preset turns on) goes off.
+if [[ -n "$upgrade_issue" ]]; then
+  disable_auto_merge "$REPO" "$PR"
+  msg="PR #$PR: waiting on upgrade issue #$upgrade_issue; failed the check for the $VERDICT verdict, auto-merge off requested"
+  log "$msg"
+  summary "$msg"
+  exit 0
+fi
+
+# A final pass on a Renovate PR (not one the protected-paths override turned
+# into human) ends an earlier escalation: without this, the escalation's
+# agent-waiting would make the owner's next comment, even "merging this", file
+# an upgrade issue. Only labels the Agent App added last come off; a label the
+# owner added stays. Every failure only warns and leaves the labels. It uses
+# the labels read before the check run, after auto-merge was turned off on a
+# held PR.
+if [[ "$VERDICT" == "pass" && "$KIND" == "renovate" ]]; then
+  if ((!labels_read)); then
+    warn "could not read the labels of PR #$PR; leaving any escalation labels"
+  elif has_label "$labels" "$LABEL_WAITING"; then
+    stale=""
+    if ! labeler="$(latest_labeler "$REPO" "$PR" "$LABEL_WAITING")"; then
+      warn "could not read who added $LABEL_WAITING to PR #$PR; leaving it"
+    elif ! is_agent_bot "$labeler"; then
+      log "$LABEL_WAITING on PR #$PR was added by ${labeler:-an unknown actor}; leaving it"
+    else
+      stale="$LABEL_WAITING"
+      if has_label "$labels" "$LABEL_HUMAN"; then
+        if ! labeler="$(latest_labeler "$REPO" "$PR" "$LABEL_HUMAN")"; then
+          warn "could not read who added $LABEL_HUMAN to PR #$PR; leaving it"
+        elif is_agent_bot "$labeler"; then
+          stale+=",$LABEL_HUMAN"
+        fi
+      fi
+    fi
+    if [[ -n "$stale" ]]; then
+      if gh issue edit "$PR" -R "$REPO" --remove-label "$stale" >/dev/null; then
+        summary "PR #$PR passed review: removed the stale escalation labels $stale."
+      else
+        warn "could not remove $stale from PR #$PR"
+      fi
+    fi
+  fi
+fi
+
 # A PR the owner already holds is not ours to act on: the comment and check run
 # above report the verdict, but nothing dispatches a fix, adds a label or pings
 # the owner again. The one exception is auto-merge: a verdict that would
@@ -239,8 +320,8 @@ summary "agent-review on $HEAD_SHA: $conclusion ($VERDICT). Earlier failed round
 # escalate's ready-for-human label and issue relabel too: they are part of the
 # re-ping.
 # Read the labels now, not at gate time: an escalation can land while
-# the review runs. A Renovate `changes` verdict files an upgrade issue (deduped
-# by PR URL) rather than acting on the PR, so it is not held back.
+# the review runs. A Renovate `changes` verdict files an upgrade issue (only when
+# none is open: see above) rather than acting on the PR, so it is not held back.
 if [[ "$VERDICT" == "human" || ( "$VERDICT" == "changes" && "$KIND" != "renovate" ) ]]; then
   # A failed read is reported, not fatal: the verdict is already published, and
   # the follow-up then runs as it did before the hold rule.
@@ -276,20 +357,17 @@ case "$VERDICT" in
     if [[ "$KIND" == "renovate" ]]; then
       # Renovate PRs never get fix: the migration is filed as an issue for
       # implement. The failing check keeps the PR from merging meanwhile.
+      # The lookup above found no open upgrade issue (one would have ended the
+      # script after the check run), so this files the first.
       pr_url="https://github.com/$REPO/pull/$PR"
-      existing="$(open_issue_for_pr "$REPO" "$pr_url")"
-      if [[ -n "$existing" ]]; then
-        summary "Upgrade issue #$existing already open for $pr_url; filed nothing."
-      else
-        pr_title="$(gh pr view "$PR" -R "$REPO" --json title --jq '.title')"
-        issue_url="$(file_upgrade_issue "$REPO" "$pr_url" "$pr_title" "${BODY_FILE:-/dev/null}")"
-        [[ -n "$issue_url" ]] || die "could not file the upgrade issue for $pr_url"
-        # A failed comment must not fail the step: the issue exists, so a re-run files nothing more.
-        gh pr comment "$PR" -R "$REPO" \
-          --body "Agent review found a migration this upgrade needs, so it is filed as $issue_url. This PR stays blocked until Renovate closes it." >/dev/null ||
-          warn "could not link $issue_url on PR #$PR"
-        summary "Filed upgrade issue $issue_url for $pr_url."
-      fi
+      pr_title="$(gh pr view "$PR" -R "$REPO" --json title --jq '.title')"
+      issue_url="$(file_upgrade_issue "$REPO" "$pr_url" "$pr_title" "${BODY_FILE:-/dev/null}")"
+      [[ -n "$issue_url" ]] || die "could not file the upgrade issue for $pr_url"
+      # A failed comment must not fail the step: the issue exists, so a re-run files nothing more.
+      gh pr comment "$PR" -R "$REPO" \
+        --body "Agent review found a migration this upgrade needs, so it is filed as $issue_url. This PR stays blocked until Renovate closes it." >/dev/null ||
+        warn "could not link $issue_url on PR #$PR"
+      summary "Filed upgrade issue $issue_url for $pr_url."
     elif [[ "$KIND" != "agent" ]]; then
       escalate "$REPO" "$PR" "agent review requested changes on this $KIND PR: $SUMMARY"
     elif ((prior >= MAX_ROUNDS)); then
