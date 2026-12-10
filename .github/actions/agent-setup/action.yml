@@ -67,6 +67,10 @@ inputs:
     description: Command that installs the repo's dependencies after Bun is set up from package.json. "none" skips Bun and the command.
     default: bun install --frozen-lockfile
 
+  pr:
+    description: PR number. When set, the PR's state is read with the App token before checkout, and a PR that is not open skips the checkout, git identity, Bun setup and dependency install and sets the pr-open output to false. Empty skips the check.
+    default: ""
+
   block-stale-push:
     description: Add a PreToolUse hook that blocks git push while origin/main has commits HEAD lacks (scripts/block-stale-push.sh). Only implement sets it.
     default: "false"
@@ -93,6 +97,9 @@ outputs:
   bun-path:
     description: Bun executable installed for the repo, or empty when setup was skipped.
     value: ${{ steps.bun.outputs.bun-path }}
+  pr-open:
+    description: "false when the pr input names a PR that is merged or closed; empty when no PR was checked, \"true\" otherwise."
+    value: ${{ steps.pr-state.outputs.open }}
 
 runs:
   using: composite
@@ -283,8 +290,20 @@ runs:
           echo "scripts-dir=$root/scripts"
         } >>"$GITHUB_OUTPUT"
 
+    - name: Check the PR is still open
+      id: pr-state
+      if: inputs.pr != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.token.outputs.token }}
+        REPO: ${{ github.repository }}
+        NUMBER: ${{ inputs.pr }}
+      run: |
+        # The script writes its outputs to $GITHUB_OUTPUT itself.
+        "$GITHUB_ACTION_PATH/../../../scripts/pr-open.sh"
+
     - name: Check out the repository
-      if: inputs.checkout == 'true'
+      if: inputs.checkout == 'true' && steps.pr-state.outputs.open != 'false'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         token: ${{ steps.token.outputs.token }}
@@ -294,7 +313,7 @@ runs:
         persist-credentials: true
 
     - name: Set the repository git identity
-      if: inputs.checkout == 'true'
+      if: inputs.checkout == 'true' && steps.pr-state.outputs.open != 'false'
       shell: bash
       env:
         NAME: ${{ steps.identity.outputs.bot-name }}
@@ -305,7 +324,7 @@ runs:
 
     - name: Set up Bun
       id: setup-bun
-      if: inputs.checkout == 'true' && inputs.setup-command != 'none' && inputs.setup-command != ''
+      if: inputs.checkout == 'true' && steps.pr-state.outputs.open != 'false' && inputs.setup-command != 'none' && inputs.setup-command != ''
       uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       with:
         bun-version-file: package.json
