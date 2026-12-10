@@ -176,7 +176,8 @@ while read -r pr json; do
 done < <(((${#behind[@]} == 0)) || printf '%s\n' "${behind[@]}" | sort -n)
 
 updated=""
-for pr in "${candidates[@]}"; do
+# The ${a[@]+...} form keeps an empty array legal under set -u on bash 3.2.
+for pr in ${candidates[@]+"${candidates[@]}"}; do
   if [[ "${DRY_RUN:-}" == "1" ]]; then
     log "#$pr is behind its base and ready: would update the branch"
     updated="$pr"
