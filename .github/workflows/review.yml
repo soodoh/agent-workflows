@@ -105,7 +105,7 @@ jobs:
     outputs:
       setup-outcome: ${{ steps.setup.outcome }}
       session-outcome: ${{ steps.claude.outcome }}
-      result: ${{ steps.claude.outputs.structured_output }}
+      structured-output: ${{ steps.claude.outputs.structured_output }}
     steps:
       - name: Set up the agent
         id: setup
@@ -180,11 +180,14 @@ jobs:
       name: agents
       deployment: false
     permissions: {}
+    # always() on each step: publish `cancelled` even while the run is being cancelled.
     steps:
       - uses: soodoh/agent-workflows/.github/actions/tools@main
+        if: always()
 
       - name: Mint the publish token
         id: publish-token
+        if: always()
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.AGENT_APP_ID }}
@@ -196,6 +199,7 @@ jobs:
           permission-actions: write
 
       - name: Publish the review
+        if: always() && steps.publish-token.outcome == 'success'
         env:
           GH_TOKEN: ${{ steps.publish-token.outputs.token }}
           REPO: ${{ github.repository }}
@@ -205,7 +209,7 @@ jobs:
           MAX_ROUNDS: ${{ inputs.max-rounds }}
           PROTECTED_PATHS: ${{ inputs.protected-paths }}
           CLAUDE_OUTCOME: ${{ needs.review.outputs.session-outcome }}
-          RESULT: ${{ needs.review.outputs.result }}
+          RESULT: ${{ needs.review.outputs.structured-output }}
         run: |
           VERDICT=error
           SUMMARY="The review session did not finish ($CLAUDE_OUTCOME). Re-run the review job or push a new commit."

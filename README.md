@@ -110,7 +110,7 @@ It is idempotent. It creates missing labels (`agent-working`, `agent-waiting`, `
 
 ## Merge gate
 
-A PR author can't approve its own PR, and the single App both writes and reviews, so approval comes from a check run instead of a review. The review job posts its findings as a PR comment (`## Agent review: ...`) and creates the `agent-review` check run on the head SHA with `success`, `failure` (changes needed or a human decision), or `cancelled` (the session didn't finish). The ruleset requires that check from the App. A push creates a new SHA without the check, and `synchronize` runs the review again.
+A PR author can't approve its own PR, and the single App both writes and reviews, so approval comes from a check run instead of a review. The review workflow's publish job posts the findings as a PR comment (`## Agent review: ...`) and creates the `agent-review` check run on the head SHA with `success`, `failure` (changes needed or a human decision), or `cancelled` (the session didn't finish). The ruleset requires that check from the App. A push creates a new SHA without the check, and `synchronize` runs the review again.
 
 The owner's own PRs get a passing `agent-review` check without a model review (the `owner-pass` job), so they merge on CI alone. External PRs get no check; the owner reviews and merges them.
 
