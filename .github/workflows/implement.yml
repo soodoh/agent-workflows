@@ -119,7 +119,7 @@ jobs:
 
             When the work is committed and reviewed:
             1. Run `git fetch origin main`. If main has moved, rebase onto `origin/main`, resolve conflicts (follow the repo's AGENTS.md for anything numbered, such as migrations) and run the checks again. Then push: `git push origin HEAD`.
-            2. Open a PR against main with `gh pr create`. Use a Conventional Commit title and put `Closes #${{ needs.gate.outputs.number }}` in the body.
+            2. Open a PR against main with `gh pr create`. Use a Conventional Commit title and put `Closes #${{ needs.gate.outputs.number }}` in the body. If the agent brief has a **Decision** heading, copy that decision and its evidence into the body, so the owner can review it after merge.
             3. Turn on auto-merge: `gh pr merge --auto --squash`.
             4. Don't close the issue yourself; the PR closes it when it merges.
             5. Post your run notes on issue #${{ needs.gate.outputs.number }}.
