@@ -109,7 +109,7 @@ jobs:
             - If the issue leaves a choice open, decide it yourself when the codebase settles it: one option matches existing behaviour, docs, ADRs or a documented contract, and the others contradict or remove them. Put the decision and its evidence under a **Decision** heading in the agent brief. Ask the owner (unattended rules) only when the choice comes down to preference: every option fits the codebase and they differ in what users get, or the choice is hard to reverse (stored data, migrations, sync or wire formats). Don't offer the owner an override before pickup: `ready-for-agent` starts implement at once.
             - Otherwise apply `needs-info` (triage notes with specific questions for the reporter) or `ready-for-human` (with the reason).
             - Don't close issues or apply `wontfix`; recommend it in your comment and apply `ready-for-human`.
-            - Read `.out-of-scope/` only if it exists (`test -d .out-of-scope`, on its own). When you recommend `wontfix` for a rejected enhancement, put the proposed `.out-of-scope/<concept>.md` text in your comment so the owner can commit it.
+            - Read `.out-of-scope/` only if it exists (run `test -d .out-of-scope` as its own command, not chained with others). When you recommend `wontfix` for a rejected enhancement, put the proposed `.out-of-scope/<concept>.md` text, in the format from `OUT-OF-SCOPE.md`, in your comment so the owner can commit it.
             - Don't commit, push, or edit files. Put proposed glossary or ADR changes in your comment.
             - If you need the owner's input before you can decide, follow the unattended rules for asking.
             - Remove `needs-triage` when you apply another state label.
