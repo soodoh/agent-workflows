@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# An agent PR was closed. Settle its issue so the daily sweep doesn't pick it
-# up again:
+# An agent PR was closed. First remove ready-for-human, agent-waiting and
+# agent-working from the PR itself (merged or not, whoever closed it, whether or
+# not its issue is still open). Then settle its issue so the daily sweep doesn't
+# pick it up again:
 #   - merged: close the issue as completed, in case the PR body's `Closes #N`
 #     was missing (GitHub has usually closed it already).
 #   - closed without merging by someone other than the Agent App: comment, drop
@@ -17,7 +19,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 require_env REPO NUMBER SENDER
-json="$(gh pr view "$NUMBER" -R "$REPO" --json author,headRefName,state,mergedAt)"
+json="$(gh pr view "$NUMBER" -R "$REPO" --json author,headRefName,state,mergedAt,labels)"
 author="$(jq -r '.author.login' <<<"$json")"
 [[ "$author" == app/* ]] && author="${author#app/}[bot]"
 head="$(jq -r '.headRefName' <<<"$json")"
@@ -26,6 +28,17 @@ if ! is_agent_bot "$author" || [[ ! "$head" =~ ^agent/([0-9]+)- ]]; then
   exit 0
 fi
 issue="${BASH_REMATCH[1]}"
+
+# Clear the PR's escalation labels whatever happens to the issue below, so this
+# runs before the early exits. A failure only warns. GitHub keeps PR labels on
+# the PR's issue record, so the issues API (issues: write) is enough.
+for label in "$LABEL_HUMAN" "$LABEL_WAITING" "$LABEL_WORKING"; do
+  if jq -e --arg l "$label" 'any(.labels[]?; .name == $l)' <<<"$json" >/dev/null; then
+    gh api -X DELETE "repos/$REPO/issues/$NUMBER/labels/$label" >/dev/null ||
+      warn "could not remove '$label' from PR #$NUMBER"
+  fi
+done
+
 state="$(gh issue view "$issue" -R "$REPO" --json state --jq .state)"
 if [[ "$state" != "OPEN" ]]; then
   summary "Issue #$issue is already closed."
