@@ -119,9 +119,27 @@ jobs:
           NUMBER: ${{ needs.gate.outputs.number }}
         run: '"$AGENT_WORKFLOWS_DIR/scripts/check-conflict.sh"'
 
+      # A review or CI fix waits in the queue above, and another fix may have
+      # pushed by the time it starts. The gate's head_sha is the head when this
+      # run started: for review, a push during the review session cancels it, so
+      # the gate's head_sha is almost always the head the review covered (a push
+      # just before the old session ended can slip through, and then the fix runs
+      # as before); for CI, ci-failure.sh only dispatches while the PR head is
+      # still the failed run's.
+      # A newer head already has its own review and CI run, so skip the session.
+      - name: Check the head hasn't moved
+        id: head
+        if: (inputs.reason == 'review' || inputs.reason == 'ci') && steps.setup.outputs.pr-open != 'false'
+        env:
+          GH_TOKEN: ${{ steps.setup.outputs.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ needs.gate.outputs.number }}
+          HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
+        run: '"$AGENT_WORKFLOWS_DIR/scripts/check-head.sh"'
+
       - name: Fix
         id: claude
-        if: steps.setup.outputs.pr-open != 'false' && steps.conflict.outputs.mergeable != 'MERGEABLE'
+        if: steps.setup.outputs.pr-open != 'false' && steps.conflict.outputs.mergeable != 'MERGEABLE' && steps.head.outputs.moved != 'true'
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         env:
           ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
