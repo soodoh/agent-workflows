@@ -22,3 +22,4 @@
 
 - Use `gh pr create --body-file - <<'EOF'` so backticks in the body don't trigger command substitution.
 - List what the change does to the consumer repos, and whether their `agents.yml` needs a sync from `templates/agents.yml`.
+- When a change takes something away from agent sessions (a tool, root, Docker, network access or a token permission), check what the consumers tell their own sessions to run. Read `soodoh/openfit`, `soodoh/openbudget` and `soodoh/openstudy` read-only, with a shallow clone or `gh api repos/soodoh/<repo>/contents/<path>`, and grep their `AGENTS.md`, `CLAUDE.md` and `docs/agents/` for instructions that need that capability. Triage lists the hits in the agent brief. Implement lists them in the PR body, each with the consumer doc change it needs.
