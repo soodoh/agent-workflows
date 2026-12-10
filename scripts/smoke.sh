@@ -2,7 +2,8 @@
 # Smoke checks for an agent runner, run from the consumer repo's checkout after
 # agent-setup. Results go to the step summary; any failure fails the step.
 # The skill checks test the user-level skills agent-setup links into
-# ~/.claude/skills, from an empty directory so no project skill shadows them.
+# ~/.claude/skills, from an empty directory so a project copy can't stand in
+# for a missing link.
 #
 # Environment:
 #   ANTHROPIC_API_KEY   proxy key (ANTHROPIC_BASE_URL comes from agent-setup)
