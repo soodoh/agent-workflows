@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Find open agent PRs that conflict with their base and dispatch fix with
-# reason=conflict, once per head commit and until MAX_ATTEMPTS rebase attempts
+# Find open agent PRs on agent/<issue-number>-<slug> branches that conflict
+# with their base and dispatch fix with reason=conflict, once per head commit and until MAX_ATTEMPTS rebase attempts
 # have not resolved the conflict, then hand the PR to the owner. A PR branched
 # before a sibling merged can otherwise sit with auto-merge on and no CI, never
 # merging.
@@ -24,6 +24,11 @@
 #
 # A PR labelled ready-for-human or agent-waiting is skipped and reported: the
 # owner already holds it, so no marker, no fix and no second escalation.
+#
+# A conflicting PR on any other agent/* branch (no issue number, so nothing for
+# a fix agent to work from) is logged as skipped: no marker, no fix, no
+# escalation, and it stays out of `conflicting`. Such a PR is still brought up
+# to date below when it qualifies.
 #
 # Then it brings one BEHIND agent PR up to date with its base, because the
 # ruleset requires branches to be up to date (strict required checks). Only a
@@ -49,8 +54,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 require_env REPO
 MAX_ATTEMPTS="${MAX_ATTEMPTS:-2}"
 
-prs="$(gh pr list -R "$REPO" --state open --author "app/$(agent_app_slug)" --limit 100 \
-  --json number,headRefName --jq '.[] | select(.headRefName | startswith("agent/")) | .number')"
+# "<number> <branch>" per open agent PR; prs is the numbers alone.
+pr_heads="$(gh pr list -R "$REPO" --state open --author "app/$(agent_app_slug)" --limit 100 \
+  --json number,headRefName --jq '.[] | select(.headRefName | startswith("agent/")) | "\(.number) \(.headRefName)"')"
+prs="$(cut -d' ' -f1 <<<"$pr_heads")"
 
 # unresolved_attempts SHA MARKERS: how many of the marker comment bodies MARKERS
 # (one JSON string per line) are rebase attempts that did not land, judged
@@ -100,6 +107,13 @@ for pr in $prs; do
   fi
   [[ "$(jq -r '.mergeable' <<<"$json")" == "CONFLICTING" ]] || continue
   [[ "$(jq -r '.isDraft' <<<"$json")" == "false" ]] || continue
+  # No fix agent runs on a branch with no issue number (agent/skills-sync, say):
+  # no marker, dispatch or escalation. The conflict stays visible on the PR.
+  head_ref="$(awk -v n="$pr" '$1 == n { print $2 }' <<<"$pr_heads")"
+  if ! is_issue_branch "$head_ref"; then
+    log "PR #$pr skipped: $head_ref is not an agent/<issue-number>-<slug> branch, so no fix agent runs on it"
+    continue
+  fi
   if held="$(owner_hold "$(jq -r '.labels[].name' <<<"$json")")"; then
     log "PR #$pr skipped: labelled $held, waiting on the owner"
     skipped+=("#$pr ($held)")

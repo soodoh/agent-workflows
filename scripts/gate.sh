@@ -163,7 +163,9 @@ gate_pr_fix() {
   author="$(normalize_login "$(jq -r '.author.login' <<<"$json")")"
   is_agent_bot "$author" || refuse "PR #$number is by $author, not $AGENT_BOT"
   head="$(jq -r '.headRefName' <<<"$json")"
-  [[ "$head" == agent/* ]] || refuse "PR #$number is on $head, not an agent/* branch"
+  # A fix agent works from the issue the PR closes, so a branch without an
+  # issue number (agent/skills-sync, say) is never fixed.
+  is_issue_branch "$head" || refuse "PR #$number is on $head, not an issue branch (agent/<issue-number>-<slug>)"
   # Only the owner's reply may resume a PR the owner holds.
   if [[ "${REASON:-}" != "owner" ]] && held="$(owner_hold "$(jq -r '.labels[].name' <<<"$json")")"; then
     refuse "PR #$number is labelled '$held', so only reason=owner may fix it (fix reason: ${REASON:-unset})"

@@ -194,6 +194,12 @@ pr_view_settled() {
   printf '%s' "$json"
 }
 
+# is_issue_branch REF: true for an issue branch, agent/<issue-number>-<slug>,
+# the name the implement gate builds. Any other agent/* branch (or any other
+# name) is a non-issue branch: a fix agent works from the issue the PR closes,
+# so it never runs on one. pr-closed.sh matches the same shape to find the issue.
+is_issue_branch() { [[ "$1" =~ ^agent/[0-9]+- ]]; }
+
 # open_agent_prs REPO NUMBER: open PR numbers on agent/<NUMBER>-* branches.
 open_agent_prs() {
   gh pr list -R "$1" --state open --limit 200 --json number,headRefName \
@@ -271,10 +277,10 @@ disable_auto_merge() {
 }
 
 # escalate REPO PR MESSAGE: hand a PR (and the issues it closes) to the owner.
-# An Agent App PR on an agent/* branch also gets agent-waiting, so the owner's
+# An Agent App PR on an issue branch also gets agent-waiting, so the owner's
 # next comment on it resumes it through respond (which dispatches fix; the fix
-# gate refuses any other branch). Other PRs (Renovate, or an App PR on another
-# branch such as skills-sync) get only ready-for-human.
+# gate refuses any other branch). Other PRs (Renovate, or an App PR on a
+# non-issue branch such as skills-sync) get only ready-for-human.
 escalate() {
   local repo="$1" pr="$2" message="$3" issue info author head labels="$LABEL_HUMAN"
   info="$(gh api "repos/$repo/pulls/$pr" --jq '[.user.login, .head.ref] | @tsv' 2>/dev/null || true)"
@@ -283,7 +289,7 @@ escalate() {
   [[ "$info" != *$'\t'* ]] || head="${info#*$'\t'}"
   if [[ -z "$author" ]]; then
     warn "could not read the author of #$pr; adding only $LABEL_HUMAN"
-  elif is_agent_bot "$author" && [[ "$head" == agent/* ]]; then
+  elif is_agent_bot "$author" && is_issue_branch "$head"; then
     labels="$LABEL_HUMAN,$LABEL_WAITING"
   fi
   gh pr edit "$pr" -R "$repo" --add-label "$labels" || warn "could not label PR #$pr"

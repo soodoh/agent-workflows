@@ -5,12 +5,13 @@
 # agent-waiting gets the comment and check run, but no fix, no label and no
 # @-mention (a Renovate upgrade issue is still filed). A verdict that would
 # escalate on any other PR (human; changes on a non-agent PR, on an agent PR
-# whose head isn't an agent/* branch, or at MAX_ROUNDS) still turns auto-merge
+# whose head isn't an issue branch, or at MAX_ROUNDS) still turns auto-merge
 # off there, so a passing review can't merge a PR the owner hasn't answered.
-# fix only runs on agent/* branches, so a changes verdict below MAX_ROUNDS on an
-# agent PR on any other branch (for example skills-sync) goes to the owner
-# instead of dispatching a fix the gate would refuse. The script reads the head
-# branch itself; if that fails it warns and dispatches fix anyway; the gate still guards it.
+# fix only runs on issue branches (agent/<issue-number>-<slug>), so a changes
+# verdict below MAX_ROUNDS on an agent PR on any other branch (for example
+# skills-sync or agent/skills-sync) goes to the owner instead of dispatching a
+# fix the gate would refuse. The script reads the head branch itself; if that
+# fails it warns and dispatches fix anyway; the gate still guards it.
 # On an agent PR's terminal review it also files the review's follow_ups as
 # needs-triage issues, before the check run, held or not.
 #
@@ -34,9 +35,9 @@
 #                        Agent PRs only: each becomes a needs-triage issue, linked
 #                        from the review comment. Filed only on a terminal review:
 #                        pass, human, changes at MAX_ROUNDS, or changes on a head
-#                        that isn't agent/* (a changes round below the limit on an
-#                        agent/* head files nothing, whether it dispatches fix or
-#                        the PR is held).
+#                        that isn't an issue branch (a changes round below the limit
+#                        on an issue branch files nothing, whether it dispatches fix
+#                        or the PR is held).
 #                        See lib/follow-ups.sh.
 #   GH_TOKEN             Agent App token: pull_requests, issues, checks and actions write
 set -euo pipefail
@@ -124,7 +125,7 @@ esac
 # Count earlier rounds before this run adds its own check run.
 prior="$(review_failures "$REPO" "$PR")"
 
-# fix only runs on agent/* branches (gate.sh pr-fix refuses any other head and
+# fix only runs on issue branches (gate.sh pr-fix refuses any other head and
 # only logs a notice), so a `changes` round on an agent PR whose head is another
 # branch goes to the owner instead. Only that round needs the head branch, and it
 # must be known before the follow-ups below decide whether the review is terminal.
@@ -133,9 +134,9 @@ prior="$(review_failures "$REPO" "$PR")"
 off_branch=""
 if [[ "$VERDICT" == "changes" && "$KIND" == "agent" ]] && ((prior < MAX_ROUNDS)); then
   if head_branch="$(gh pr view "$PR" -R "$REPO" --json headRefName --jq '.headRefName')" && [[ -n "$head_branch" ]]; then
-    if [[ "$head_branch" != agent/* ]]; then off_branch="$head_branch"; fi
+    if ! is_issue_branch "$head_branch"; then off_branch="$head_branch"; fi
   else
-    warn "could not read the head branch of PR #$PR; dispatching fix without checking it is an agent/* branch"
+    warn "could not read the head branch of PR #$PR; dispatching fix without checking it is an issue branch"
   fi
 fi
 
@@ -207,7 +208,7 @@ summary "agent-review on $HEAD_SHA: $conclusion ($VERDICT). Earlier failed round
 # above report the verdict, but nothing dispatches a fix, adds a label or pings
 # the owner again. The one exception is auto-merge: a verdict that would
 # escalate on an unheld PR (human, changes on a non-agent PR or an agent PR off
-# agent/*, or changes at MAX_ROUNDS) still turns it off, so a passing check
+# an issue branch, or changes at MAX_ROUNDS) still turns it off, so a passing check
 # can't merge a PR whose question the owner hasn't answered. The held path skips
 # escalate's ready-for-human label and issue relabel too: they are part of the
 # re-ping.
@@ -265,7 +266,7 @@ case "$VERDICT" in
     elif ((prior >= MAX_ROUNDS)); then
       escalate "$REPO" "$PR" "agent review still requests changes after $prior fix rounds: $SUMMARY"
     elif [[ -n "$off_branch" ]]; then
-      escalate "$REPO" "$PR" "agent review requested changes on this PR, which is on $off_branch; fix only runs on agent/* branches: $SUMMARY"
+      escalate "$REPO" "$PR" "agent review requested changes on this PR, which is on $off_branch; fix only runs on issue branches (agent/<issue-number>-<slug>): $SUMMARY"
     else
       dispatch "$REPO" fix "$PR" review
       summary "Dispatched fix (round $((prior + 1)) of $MAX_ROUNDS)."
