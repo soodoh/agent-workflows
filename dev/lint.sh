@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Run the CI checks locally: shellcheck, actionlint and zizmor, at the versions
+# pinned in .github/workflows/ci.yml. Installs actionlint into a cache directory
+# (checksum verified) when the right version isn't on PATH; zizmor runs through
+# pipx or uvx. Pass GH_TOKEN to enable zizmor's online audits.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+ci=.github/workflows/ci.yml
+pin() { sed -n "s/.*$1: \([0-9][0-9.]*\).*/\1/p" "$ci" | head -1; }
+actionlint_version="$(pin ACTIONLINT_VERSION)"
+zizmor_version="$(pin ZIZMOR_VERSION)"
+
+echo "shellcheck"
+shellcheck scripts/*.sh scripts/lib/*.sh dev/*.sh
+
+if ! command -v actionlint >/dev/null || [[ "$(actionlint -version | head -1)" != "$actionlint_version" ]]; then
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) platform=linux_amd64 ;;
+    Linux-aarch64) platform=linux_arm64 ;;
+    Darwin-arm64) platform=darwin_arm64 ;;
+    Darwin-x86_64) platform=darwin_amd64 ;;
+    *) echo "no actionlint build for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
+  esac
+  dir="${XDG_CACHE_HOME:-$HOME/.cache}/agent-workflows/actionlint-$actionlint_version"
+  if [[ ! -x "$dir/actionlint" ]]; then
+    mkdir -p "$dir"
+    base="https://github.com/rhysd/actionlint/releases/download/v${actionlint_version}"
+    tarball="actionlint_${actionlint_version}_${platform}.tar.gz"
+    (
+      cd "$dir"
+      curl -fsSLO "$base/$tarball"
+      curl -fsSL "$base/actionlint_${actionlint_version}_checksums.txt" | grep " $tarball\$" >checksums.txt
+      if command -v sha256sum >/dev/null; then sha256sum -c checksums.txt; else shasum -a 256 -c checksums.txt; fi
+      tar xzf "$tarball" actionlint
+      rm -f "$tarball" checksums.txt
+    )
+  fi
+  PATH="$dir:$PATH"
+fi
+
+echo "actionlint $actionlint_version"
+actionlint
+actionlint templates/agents.yml
+
+echo "zizmor $zizmor_version"
+if command -v pipx >/dev/null; then run=(pipx run "zizmor==$zizmor_version")
+elif command -v uvx >/dev/null; then run=(uvx "zizmor==$zizmor_version")
+else echo "zizmor needs pipx or uvx" >&2; exit 1; fi
+online=(--offline)
+[[ -z "${GH_TOKEN:-}" ]] || online=()
+"${run[@]}" ${online[@]+"${online[@]}"} .github/workflows .github/actions templates/agents.yml
