@@ -33,7 +33,7 @@ When a change is also needed in another repository, don't file an issue there un
 
 ## Out-of-scope problems
 
-When you find a bug or a suspected hazard outside the current task, track it in an issue in this repository, then continue with your task. Don't fix it in this run. A hazard you suspect but can't confirm counts: mentioning it in your run notes or a review comment doesn't track it.
+When you find a bug or a suspected hazard outside the current task, track it in an issue in this repository, then continue with your task. Don't fix it in this run. A hazard you suspect but can't confirm counts: mentioning it in your run notes doesn't track it.
 
 1. Search this repository's open issues for the same problem, for example with `gh issue list --state open --search "<keywords>"`.
 2. If one matches, comment on it with what you saw and a link to the current issue or PR. Don't file a new issue.
