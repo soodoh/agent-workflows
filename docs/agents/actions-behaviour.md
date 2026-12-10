@@ -172,3 +172,11 @@ Not covered: each probe job ran for under 20 seconds, so nothing yet shows the l
 - [Probe run 48518217395](https://github.com/soodoh/agent-workflows/actions/runs/48518217395): steps `(b) before the lock`, `drop-root.sh` and `(c) after the lock`, then the probe action's post step for the late loads, credential modes and mounts.
 - [Probe run 48517458193](https://github.com/soodoh/agent-workflows/actions/runs/48517458193): the first run, which stopped in its first step but logged the ancestor modes, the credential files and the setuid helpers before the lock.
 - [PR #226 body](https://github.com/soodoh/agent-workflows/pull/226), the Evidence section: the commands and output of the hand checks above.
+
+## A job that never got a runner
+
+**Fact.** In the jobs of a workflow run attempt (`GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs`), a job that no runner picked up before it was cancelled has `conclusion: "cancelled"`, `runner_name: ""`, `runner_id: 0` and an empty `steps` array. The run's own conclusion is `failure`, not `cancelled`. On a re-run of the failed jobs, the next attempt's jobs list includes the jobs that passed in the earlier attempt as well, with their earlier conclusion.
+
+**Conditions.** One job (`test (macOS bash 3.2)`, `runs-on: macos-latest`, `timeout-minutes: 15` at the time; #265 has since raised it to 30) was cancelled after 15 minutes waiting for a runner, while the run's other jobs passed. That the job timeout counts the queue wait is inferred (#263), not established.
+
+**Evidence.** Read with `gh api repos/soodoh/agent-workflows/actions/runs/48529840161/attempts/1/jobs` and `.../attempts/2/jobs` while implementing [#262](https://github.com/soodoh/agent-workflows/issues/262) on 2026-12-10: run [48529840161](https://github.com/soodoh/agent-workflows/actions/runs/48529840161) (PR #251). Runs 48525343637 and 48524067832, listed in #262, showed the same job shape.

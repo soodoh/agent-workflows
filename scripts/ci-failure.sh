@@ -9,8 +9,16 @@
 # survives re-runs and is visible.
 # A PR labelled ready-for-human or agent-waiting is skipped (action=skip).
 #
+# A run whose only failures are jobs that never got a runner (conclusion
+# cancelled, no runner name, no steps) tested nothing, so it gets no fix and
+# uses up no attempt: on the run's first attempt the failed jobs are re-run
+# (action=rerun); on a later attempt the PR gets one comment naming the jobs
+# (action=no-runner). If the run's jobs can't be read, the failure is handled
+# as any other.
+#
 # Environment:
 #   REPO, HEAD_BRANCH, HEAD_SHA, RUN_URL   from the workflow_run event
+#   RUN_ID, RUN_ATTEMPT                    the failed run and its attempt
 #   PR             PR number, if the event carried one (optional)
 #   MAX_ATTEMPTS   default 2
 #   DRY_RUN=1      print what would happen without writing
@@ -19,7 +27,9 @@ set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-require_env REPO HEAD_BRANCH HEAD_SHA
+require_env REPO HEAD_BRANCH HEAD_SHA RUN_ID RUN_ATTEMPT
+[[ "$RUN_ID" =~ ^[0-9]+$ && "$RUN_ATTEMPT" =~ ^[0-9]+$ ]] ||
+  die "RUN_ID and RUN_ATTEMPT must be numbers (got '$RUN_ID' and '$RUN_ATTEMPT')"
 MAX_ATTEMPTS="${MAX_ATTEMPTS:-2}"
 RUN_URL="${RUN_URL:-}"
 
@@ -54,6 +64,42 @@ if held="$(owner_hold "$(jq -r '.labels[].name' <<<"$json")")"; then
   out action skip
   out pr "$pr"
   exit 0
+fi
+
+# Jobs of this run attempt that didn't pass, one per line: `never<TAB>name`
+# for a job that never got a runner (cancelled with no runner name and no
+# steps), `ran<TAB>name` for any other. Read for the exact attempt: the plain
+# runs/<id>/jobs endpoint returns the latest attempt, which may be newer than
+# the one this event describes. Checked after the hold and stale-head checks,
+# so a PR this run must not touch gets no re-run either.
+if not_passed="$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+  --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")
+    | [(if .conclusion == "cancelled" and (.runner_name // "") == "" and ((.steps // []) | length) == 0
+        then "never" else "ran" end), .name] | @tsv')"; then
+  if [[ -n "$not_passed" ]] && ! grep -q '^ran' <<<"$not_passed"; then
+    names=""
+    while IFS=$'\t' read -r _ name; do names+="${names:+, }$name"; done <<<"$not_passed"
+    if ((RUN_ATTEMPT == 1)); then action=rerun; else action=no-runner; fi
+    log "PR #$pr: no runner picked up $names (run $RUN_ID, attempt $RUN_ATTEMPT); no fix dispatched"
+    if [[ "${DRY_RUN:-}" == "1" ]]; then
+      :
+    elif [[ "$action" == "rerun" ]]; then
+      if ! gh run rerun "$RUN_ID" -R "$REPO" --failed >/dev/null; then
+        warn "re-running the failed jobs of run $RUN_ID failed; no fix was dispatched"
+        summary "Re-running the failed jobs of run $RUN_ID (PR #$pr) failed. No fix was dispatched; re-run this run to retry."
+        exit 1
+      fi
+      summary "PR #$pr: no runner picked up $names, so the failed jobs of run $RUN_ID were re-run. No fix was dispatched."
+    else
+      gh pr comment "$pr" -R "$REPO" --body "CI on $HEAD_SHA failed only because no runner picked up $names, and a re-run didn't help (attempt $RUN_ATTEMPT: ${RUN_URL:-run $RUN_ID}). The code was not tested, so no fix was dispatched. Re-run the failed jobs once a runner is available." >/dev/null
+      summary "PR #$pr: no runner picked up $names on attempt $RUN_ATTEMPT of run $RUN_ID. Commented on the PR; no fix was dispatched."
+    fi
+    out action "$action"
+    out pr "$pr"
+    exit 0
+  fi
+else
+  warn "could not read the jobs of run $RUN_ID attempt $RUN_ATTEMPT; handling it as a code failure"
 fi
 
 attempts="$(ci_fix_attempts "$REPO" "$pr")"

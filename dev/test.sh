@@ -1224,7 +1224,7 @@ t_owner_fix_closed_pr_is_left_alone() {
 
 t_ci_failure_skips_pr_held_by_owner() {
   fixtures ci-failure-held
-  run scripts/ci-failure.sh REPO=soodoh/example HEAD_BRANCH=agent/12-fix-it HEAD_SHA=abc123 PR=7
+  run scripts/ci-failure.sh REPO=soodoh/example HEAD_BRANCH=agent/12-fix-it HEAD_SHA=abc123 PR=7 RUN_ID=111 RUN_ATTEMPT=1
   expect_status 0
   expect_output 'action=skip'
   expect_stderr 'PR #7 skipped: labelled ready-for-human, waiting on the owner'
@@ -1725,6 +1725,251 @@ t_conflict_fix_result_fails_when_the_pr_cannot_be_read() {
   expect_stderr '*could not read PR #7*'
   expect_no_call 'pr edit *'
   expect_no_call 'pr comment *'
+}
+
+## carry-review.sh compare (#260)
+
+# carry_git ARG...: git in the case's scratch repo, with a fixed identity and
+# none of the user's config.
+carry_git() {
+  HOME="$CASE_DIR" GIT_CONFIG_NOSYSTEM=1 git -C "$CASE_DIR/repo" \
+    -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false "$@"
+}
+
+# carry_set_line FILE N TEXT: replace line N of FILE (in the scratch repo).
+carry_set_line() {
+  awk -v n="$2" -v t="$3" 'NR == n { $0 = t } { print }' "$CASE_DIR/repo/$1" >"$CASE_DIR/line.tmp" &&
+    mv "$CASE_DIR/line.tmp" "$CASE_DIR/repo/$1"
+}
+
+# carry_setup BASE_LINE: a scratch repo whose main has f.txt (40 lines),
+# bin.dat (binary) and run.sh. Branch pr edits line 20 of f.txt, changes
+# bin.dat and makes run.sh executable; its tip is $carry_prev. main then edits
+# line BASE_LINE of f.txt. pr is left checked out, with main not merged yet.
+carry_setup() {
+  mkdir "$CASE_DIR/repo"
+  carry_git init -q
+  carry_git checkout -q -b main
+  seq 1 40 | sed 's/^/line /' >"$CASE_DIR/repo/f.txt"
+  carry_bin one
+  printf 'echo hi\n' >"$CASE_DIR/repo/run.sh"
+  chmod 644 "$CASE_DIR/repo/run.sh"
+  carry_git add -A
+  carry_git commit -q -m base
+  carry_git checkout -q -b pr
+  carry_set_line f.txt 20 'pr line 20'
+  carry_bin two
+  chmod 755 "$CASE_DIR/repo/run.sh"
+  carry_git commit -q -am pr
+  carry_prev="$(carry_git rev-parse HEAD)"
+  carry_git checkout -q main
+  carry_set_line f.txt "$1" "main line $1"
+  carry_git commit -q -am main
+  carry_git checkout -q pr
+}
+
+# carry_compare HEAD: run compare on HEAD in the scratch repo, with
+# origin/main at main's tip.
+carry_compare() {
+  carry_git update-ref refs/remotes/origin/main main
+  script_args=(compare)
+  cd "$CASE_DIR/repo" || return
+  run scripts/carry-review.sh "HEAD_SHA=$1" BASE_REF=main
+  cd "$ROOT" || return
+}
+
+# carry_merge_head: merge main into pr and print the merge commit.
+carry_merge_head() {
+  carry_git merge -q --no-edit main >/dev/null
+  carry_git rev-parse HEAD
+}
+
+# carry_bin TEXT: write bin.dat (binary: it holds NUL bytes) ending in TEXT.
+carry_bin() { printf 'bin\000ary\000%s' "$1" >"$CASE_DIR/repo/bin.dat"; }
+
+# carry_evil_merge_head CMD [ARG...]: merge main into pr, run CMD to change the
+# tree before the merge commit, and print the commit.
+carry_evil_merge_head() {
+  carry_git merge -q --no-commit --no-ff main >/dev/null 2>&1
+  "$@"
+  carry_git add -A
+  carry_git commit -q --no-edit
+  carry_git rev-parse HEAD
+}
+
+t_carry_compare_carries_a_base_edit_far_from_the_pr_hunk() {
+  carry_setup 2
+  head="$(carry_merge_head)"
+  carry_compare "$head"
+  expect_status 0
+  expect_output 'carry=true'
+  expect_output "from=$carry_prev"
+  expect_stdout_only_key_values
+}
+
+t_carry_compare_reviews_a_base_edit_within_the_hunk_context() {
+  carry_setup 17
+  head="$(carry_merge_head)"
+  carry_compare "$head"
+  expect_status 0
+  expect_output 'carry=false'
+  expect_output "reason=the PR's own diff changed between $carry_prev and $head"
+}
+
+t_carry_compare_reviews_an_edit_made_in_the_merge_commit() {
+  carry_setup 2
+  head="$(carry_evil_merge_head carry_set_line f.txt 35 'merge line 35')"
+  carry_compare "$head"
+  expect_output 'carry=false'
+  expect_output "reason=the PR's own diff changed between $carry_prev and $head"
+}
+
+t_carry_compare_reviews_a_whitespace_change_to_a_pr_line() {
+  carry_setup 2
+  head="$(carry_evil_merge_head carry_set_line f.txt 20 'pr line 20 ')"
+  carry_compare "$head"
+  expect_output 'carry=false'
+  expect_output "reason=the PR's own diff changed between $carry_prev and $head"
+}
+
+t_carry_compare_reviews_a_merge_that_changes_the_pr_binary() {
+  carry_setup 2
+  head="$(carry_evil_merge_head carry_bin three)"
+  carry_compare "$head"
+  expect_output 'carry=false'
+  expect_output "reason=the PR's own diff changed between $carry_prev and $head"
+}
+
+t_carry_compare_reviews_a_merge_that_changes_the_pr_mode() {
+  carry_setup 2
+  head="$(carry_evil_merge_head chmod 644 "$CASE_DIR/repo/run.sh")"
+  carry_compare "$head"
+  expect_output 'carry=false'
+  expect_output "reason=the PR's own diff changed between $carry_prev and $head"
+}
+
+t_carry_compare_reviews_a_head_that_is_not_a_merge() {
+  carry_setup 2
+  carry_compare "$carry_prev"
+  expect_output 'carry=false'
+  expect_output "reason=$carry_prev is not a merge commit with exactly two parents"
+}
+
+t_carry_compare_reviews_an_octopus_merge() {
+  carry_setup 2
+  carry_git checkout -q -b side main~1
+  printf 'side\n' >"$CASE_DIR/repo/side.txt"
+  carry_git add side.txt
+  carry_git commit -q -m side
+  carry_git checkout -q pr
+  carry_git merge -q --no-edit main side >/dev/null
+  head="$(carry_git rev-parse HEAD)"
+  carry_compare "$head"
+  expect_output 'carry=false'
+  expect_output "reason=$head is not a merge commit with exactly two parents"
+}
+
+t_carry_compare_reviews_a_second_parent_not_on_the_base() {
+  carry_setup 2
+  carry_git checkout -q -b side main
+  printf 'side\n' >"$CASE_DIR/repo/side.txt"
+  carry_git add side.txt
+  carry_git commit -q -m side
+  side="$(carry_git rev-parse HEAD)"
+  carry_git checkout -q pr
+  carry_git merge -q --no-edit side >/dev/null
+  head="$(carry_git rev-parse HEAD)"
+  carry_compare "$head"
+  expect_output 'carry=false'
+  expect_output "reason=the second parent $side is not on origin/main"
+}
+
+## collect-retro.sh failed-run list (#219)
+
+retro_env=(REPO=soodoh/example SINCE=2026-12-03T09:00:00Z WORKFLOW=agents.yml)
+
+# One query per conclusion, filtered by the server: a run at the window's
+# first moment (the kind a capped, newest-first list dropped) is listed, and
+# the conclusions are merged newest first.
+t_collect_retro_lists_failed_runs_per_conclusion() {
+  fixtures collect-retro-failed-runs
+  run scripts/collect-retro.sh "${retro_env[@]}" "OUT=$CASE_DIR/out.md"
+  expect_status 0
+  for c in failure cancelled timed_out startup_failure; do
+    expect_call_count 1 "api --paginate repos/soodoh/example/actions/workflows/agents.yml/runs?created=%3E%3D2026-12-03&status=$c&per_page=100 --jq *"
+  done
+  expect_no_call 'run list *'
+  sed -n '/^## Failed or cancelled runs of agents.yml$/,$p' "$CASE_DIR/out.md" >"$CASE_DIR/section"
+  printf '%s\n' '## Failed or cancelled runs of agents.yml' '' \
+    '- 2026-12-09T12:00:00Z workflow_dispatch failure: implement #12 https://github.com/soodoh/example/actions/runs/5' \
+    '- 2026-12-08T17:45:10Z pull_request_target startup_failure: feat: another thing https://github.com/soodoh/example/actions/runs/4' \
+    '- 2026-12-06T08:30:00Z pull_request_target cancelled: fix: a thing https://github.com/soodoh/example/actions/runs/3' \
+    '- 2026-12-03T00:00:05Z issues failure: triage #9 https://github.com/soodoh/example/actions/runs/1' >"$CASE_DIR/want"
+  diff -u "$CASE_DIR/want" "$CASE_DIR/section" >"$CASE_DIR/diff" ||
+    fail "failed-run section differs: $(tr '\n' '|' <"$CASE_DIR/diff")"
+}
+
+t_collect_retro_fails_when_a_run_query_fails() {
+  fixtures collect-retro-runs-unreadable collect-retro-failed-runs
+  run scripts/collect-retro.sh "${retro_env[@]}" "OUT=$CASE_DIR/out.md"
+  [[ "$status" != 0 ]] || fail "exit status 0, expected a failure"
+}
+
+## session-summary.sh permission denials (#254)
+
+# summary_exec DENIALS: write an execution file (a JSON array of SDK messages)
+# whose result message has permission_denials DENIALS (JSON), and run the
+# script on it.
+summary_exec() {
+  cat >"$CASE_DIR/exec.json" <<EOF
+[{"type": "system", "subtype": "init"},
+ {"type": "assistant", "message": {"content": []}},
+ {"type": "result", "subtype": "success", "num_turns": 4, "total_cost_usd": 0.25,
+  "result": "All done.", "permission_denials": $1}]
+EOF
+  run scripts/session-summary.sh "EXECUTION_FILE=$CASE_DIR/exec.json"
+}
+
+summary_no_denials="## Agent session
+
+Outcome: success, turns: 4, cost: \$0.25
+
+### Final message
+
+All done."
+
+t_session_summary_lists_a_bash_denial_on_one_line() {
+  local long
+  long="$(printf 'x%.0s' $(seq 1 250))"
+  summary_exec "[{\"tool_name\": \"Bash\", \"tool_use_id\": \"t1\", \"tool_input\": {\"command\": \"git commit -m one\\ntwo $long\", \"description\": \"commit\"}}]"
+  expect_status 0
+  want="- Bash: git commit -m one two $(printf 'x%.0s' $(seq 1 178))..."
+  printf '%s\n' '## Agent session' '' "Outcome: success, turns: 4, cost: \$0.25" '' '### Permission denials' '' \
+    "$want" '' '### Final message' '' 'All done.' '' >"$CASE_DIR/want"
+  diff -u "$CASE_DIR/want" "$CASE_DIR/stdout" >"$CASE_DIR/diff" || fail "stdout differs: $(tr '\n' '|' <"$CASE_DIR/diff")"
+  diff -u "$CASE_DIR/want" "$CASE_DIR/summary" >"$CASE_DIR/diff" ||
+    fail "step summary differs: $(tr '\n' '|' <"$CASE_DIR/diff")"
+}
+
+t_session_summary_lists_other_tools_as_compact_json() {
+  summary_exec '[{"tool_name": "Edit", "tool_use_id": "t2", "tool_input": {"file_path": "/a/b", "old_string": "x"}},
+    "not an object", {"tool_use_id": "t3"}]'
+  expect_status 0
+  expect_output '### Permission denials'
+  expect_output '- Edit: {"file_path":"/a/b","old_string":"x"}'
+  expect_output '- ?: ?'
+  [[ "$(grep -c '^- ?: ?$' "$CASE_DIR/stdout")" == 2 ]] || fail "expected two placeholder lines"
+}
+
+t_session_summary_without_denials_is_unchanged() {
+  # The output from before #254, byte for byte (it ends in a blank line).
+  printf '%s\n\n' "$summary_no_denials" >"$CASE_DIR/want"
+  for denials in '[]' 'null' '{}'; do
+    summary_exec "$denials"
+    expect_status 0
+    cmp -s "$CASE_DIR/want" "$CASE_DIR/stdout" ||
+      fail "output with permission_denials $denials: $(tr '\n' '|' <"$CASE_DIR/stdout")"
+  done
 }
 
 ## dev/check-prompt-paths.sh
@@ -2251,8 +2496,8 @@ t_app_token_mints_a_scoped_token() {
   [[ "$(cat "$CASE_DIR/output" 2>/dev/null)" == $'token=ghs_STUBTOKEN\napp-slug=stub-agent' ]] ||
     fail "GITHUB_OUTPUT is not exactly token and app-slug: $(cat "$CASE_DIR/output" 2>/dev/null)"
   has_line "$CASE_DIR/stdout" '::add-mask::ghs_STUBTOKEN' || fail "the token is not masked"
-  if grep -v '^::add-mask::' "$CASE_DIR/stdout" | grep -q 'ghs_STUBTOKEN'; then fail "the token reached stdout"; fi
-  if grep '^ARGV ' "$CASE_DIR/curl.log" | grep -q 'Bearer'; then fail "a credential is in curl's argv"; fi
+  if grep -q 'ghs_STUBTOKEN' < <(grep -v '^::add-mask::' "$CASE_DIR/stdout"); then fail "the token reached stdout"; fi
+  if grep -q 'Bearer' < <(grep '^ARGV ' "$CASE_DIR/curl.log"); then fail "a credential is in curl's argv"; fi
 }
 
 t_app_token_refuses_unscoped_and_admin_permissions() {
@@ -2279,7 +2524,7 @@ t_revoke_token_handles_each_status() {
   done
   has_line "$CASE_DIR/curl.log" 'ARGV *-X DELETE*' || fail "no DELETE"
   has_line "$CASE_DIR/curl.log" 'AUTH Authorization: Bearer ghs_STUBTOKEN' || fail "the token is not in the curl config"
-  if grep '^ARGV ' "$CASE_DIR/curl.log" | grep -q 'ghs_STUBTOKEN'; then fail "the token is in curl's argv"; fi
+  if grep -q 'ghs_STUBTOKEN' < <(grep '^ARGV ' "$CASE_DIR/curl.log"); then fail "the token is in curl's argv"; fi
   run scripts/revoke-token.sh TOKEN= STUB_CURL_LOG="$CASE_DIR/empty.log"
   expect_status 0
   expect_stderr "No token to revoke."
@@ -2347,8 +2592,8 @@ t_tailscale_authkey_mints_a_single_use_ephemeral_key() {
   local secret
   for secret in tskey-client-STUBSECRET tskey-STUBACCESS tskey-auth-STUBKEY; do
     has_line "$CASE_DIR/stdout" "::add-mask::$secret" || fail "$secret is not masked"
-    if grep -v '^::add-mask::' "$CASE_DIR/stdout" "$CASE_DIR/stderr" | grep -q "$secret"; then fail "$secret reached the log"; fi
-    if grep '^ARGV ' "$CASE_DIR/curl.log" | grep -q "$secret"; then fail "$secret is in curl's argv"; fi
+    if grep -q "$secret" < <(grep -v '^::add-mask::' "$CASE_DIR/stdout" "$CASE_DIR/stderr"); then fail "$secret reached the log"; fi
+    if grep -q "$secret" < <(grep '^ARGV ' "$CASE_DIR/curl.log"); then fail "$secret is in curl's argv"; fi
   done
 }
 
@@ -2443,12 +2688,12 @@ t_is_issue_branch_matches_the_implement_branch_shape() {
 
 t_ci_failure_skips_a_non_issue_agent_branch() {
   fixtures # none: the script must not call gh at all
-  run scripts/ci-failure.sh DRY_RUN=1 REPO=soodoh/example HEAD_BRANCH=agent/skills-sync HEAD_SHA=deadbeef PR=7
+  run scripts/ci-failure.sh DRY_RUN=1 REPO=soodoh/example HEAD_BRANCH=agent/skills-sync HEAD_SHA=deadbeef PR=7 RUN_ID=111 RUN_ATTEMPT=1
   expect_status 0
   expect_stderr '::notice::agent/skills-sync is not an agent/<issue-number>-<slug> branch; no fix agent runs on it'
   expect_no_output 'action=*'
   [[ ! -s "$CASE_DIR/gh.log" ]] || fail "gh was called"
-  run scripts/ci-failure.sh REPO=soodoh/example HEAD_BRANCH=agent/skills-sync HEAD_SHA=deadbeef PR=7
+  run scripts/ci-failure.sh REPO=soodoh/example HEAD_BRANCH=agent/skills-sync HEAD_SHA=deadbeef PR=7 RUN_ID=111 RUN_ATTEMPT=1
   expect_status 0
   expect_no_output 'action=*'
   [[ ! -s "$CASE_DIR/gh.log" ]] || fail "gh was called"
@@ -2464,6 +2709,101 @@ t_find_conflicts_skips_a_non_issue_agent_branch() {
   expect_no_call 'pr comment *'
   expect_no_call 'pr edit *'
   expect_no_call 'workflow run *'
+}
+
+## ci-failure.sh: jobs that never got a runner (#262)
+
+ci_env=(REPO=soodoh/example HEAD_BRANCH=agent/12-fix-it HEAD_SHA=abc123 PR=7 RUN_ID=111
+  RUN_URL=https://github.com/soodoh/example/actions/runs/111 AGENT_DISPATCH_WORKFLOW=agents.yml)
+
+# expect_ci_fix_dispatched: today's path, a fix dispatch and its marker comment.
+expect_ci_fix_dispatched() {
+  expect_status 0
+  expect_output 'action=fix'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=ci'
+  expect_call 'pr comment 7 -R soodoh/example --body <!-- agent:ci-fix -->\nCI failed on abc123 *attempt 1 of 2.'
+  expect_no_call 'run rerun *'
+}
+
+t_ci_failure_reruns_jobs_that_never_got_a_runner() {
+  fixtures ci-failure-jobs-never-started ci-failure-open
+  run scripts/ci-failure.sh "${ci_env[@]}" RUN_ATTEMPT=1
+  expect_status 0
+  expect_output 'action=rerun'
+  expect_output 'pr=7'
+  expect_call 'api --paginate repos/soodoh/example/actions/runs/111/attempts/1/jobs?per_page=100 --jq *'
+  expect_call_count 1 'run rerun 111 -R soodoh/example --failed'
+  expect_no_call 'api --paginate repos/soodoh/example/issues/7/comments*'
+  expect_no_call 'pr comment *'
+  expect_no_call 'workflow run *'
+  has_line "$CASE_DIR/summary" 'PR #7: no runner picked up test (macOS bash 3.2), so the failed jobs of run 111 were re-run. No fix was dispatched.' ||
+    fail "re-run not reported in the step summary"
+}
+
+t_ci_failure_comments_when_a_rerun_still_got_no_runner() {
+  fixtures ci-failure-jobs-never-started ci-failure-open
+  run scripts/ci-failure.sh "${ci_env[@]}" RUN_ATTEMPT=2
+  expect_status 0
+  expect_output 'action=no-runner'
+  expect_call 'api --paginate repos/soodoh/example/actions/runs/111/attempts/2/jobs?per_page=100 --jq *'
+  expect_no_call 'run rerun *'
+  expect_call_count 1 'pr comment *'
+  expect_call 'pr comment 7 -R soodoh/example --body CI on abc123 failed only because no runner picked up test (macOS bash 3.2), *attempt 2: https://github.com/soodoh/example/actions/runs/111*'
+  expect_no_call 'pr comment * --body <!-- agent:ci-fix -->*'
+  expect_no_call 'workflow run *'
+}
+
+t_ci_failure_dry_run_names_the_rerun_without_writing() {
+  fixtures ci-failure-jobs-never-started ci-failure-open
+  run scripts/ci-failure.sh "${ci_env[@]}" RUN_ATTEMPT=1 DRY_RUN=1
+  expect_status 0
+  expect_output 'action=rerun'
+  expect_no_call 'run rerun *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'workflow run *'
+  run scripts/ci-failure.sh "${ci_env[@]}" RUN_ATTEMPT=2 DRY_RUN=1
+  expect_status 0
+  expect_output 'action=no-runner'
+  expect_no_call 'run rerun *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'workflow run *'
+}
+
+t_ci_failure_rerun_failure_dispatches_no_fix() {
+  fixtures ci-failure-jobs-never-started ci-failure-rerun-fails ci-failure-open
+  run scripts/ci-failure.sh "${ci_env[@]}" RUN_ATTEMPT=1
+  expect_status 1
+  expect_no_output 'action=*'
+  expect_call 'run rerun 111 -R soodoh/example --failed'
+  expect_stderr '::warning::re-running the failed jobs of run 111 failed; no fix was dispatched'
+  expect_no_call 'pr comment *'
+  expect_no_call 'workflow run *'
+}
+
+t_ci_failure_cancelled_job_with_steps_gets_a_fix() {
+  fixtures ci-failure-jobs-cancelled-with-steps ci-failure-open
+  run scripts/ci-failure.sh "${ci_env[@]}" RUN_ATTEMPT=1
+  expect_ci_fix_dispatched
+}
+
+t_ci_failure_real_failure_beside_a_never_started_job_gets_a_fix() {
+  fixtures ci-failure-jobs-mixed ci-failure-open
+  run scripts/ci-failure.sh "${ci_env[@]}" RUN_ATTEMPT=1
+  expect_ci_fix_dispatched
+}
+
+t_ci_failure_unreadable_jobs_get_a_fix() {
+  fixtures ci-failure-jobs-unreadable ci-failure-open
+  run scripts/ci-failure.sh "${ci_env[@]}" RUN_ATTEMPT=1
+  expect_ci_fix_dispatched
+  expect_stderr '::warning::could not read the jobs of run 111 attempt 1; handling it as a code failure'
+}
+
+t_ci_failure_requires_a_numeric_run_id_and_attempt() {
+  fixtures # none: the script must stop before any gh call
+  run scripts/ci-failure.sh "${ci_env[@]}" RUN_ATTEMPT=x
+  expect_status 1
+  [[ ! -s "$CASE_DIR/gh.log" ]] || fail "gh was called"
 }
 
 # Case names on the command line may carry the t_ prefix or not. Check them all

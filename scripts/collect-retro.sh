@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Gather the agent activity since the last retro into one markdown file for
 # /retro: the pending run-notes comments, merged agent PRs, agent-review
-# comments and check runs, and failed runs of the caller workflow.
+# comments and check runs, and the caller workflow's runs in the window that
+# concluded failure, cancelled, timed_out or startup_failure.
 #
 # Environment:
 #   REPO        owner/name
@@ -10,7 +11,7 @@
 #   NOTES_FILE  pending run notes from retro-due.sh (JSON); default: every
 #               run note in the window
 #   DAYS        window in days when SINCE is unset (default 7)
-#   WORKFLOW    caller workflow file for the failed-run list (optional)
+#   WORKFLOW    caller workflow file name for the failed-run list (optional)
 #   GH_TOKEN    any token that can read the repo
 set -euo pipefail
 # shellcheck source=lib/common.sh
@@ -58,10 +59,16 @@ day="${since%%T*}"
 
   if [[ -n "${WORKFLOW:-}" ]]; then
     printf '\n## Failed or cancelled runs of %s\n\n' "$WORKFLOW"
-    gh run list -R "$REPO" --workflow "$WORKFLOW" --created ">=$day" --limit 200 \
-      --json databaseId,event,conclusion,displayTitle,url,createdAt \
-      --jq '.[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") |
-        "- \(.createdAt) \(.event) \(.conclusion): \(.displayTitle) \(.url)"'
+    # One server-side query per conclusion, paginated, so a busy window (most
+    # runs are all-skipped label events) can't push older failures out of a
+    # capped list. The API returns at most 1,000 runs per search with these
+    # filters, far above the failures of one window. startup_failure isn't in
+    # the API docs' list of status values but filters the same way. Merged
+    # newest first.
+    for conclusion in failure cancelled timed_out startup_failure; do
+      gh api --paginate "repos/$REPO/actions/workflows/$WORKFLOW/runs?created=%3E%3D$day&status=$conclusion&per_page=100" \
+        --jq '.workflow_runs[] | "- \(.created_at) \(.event) \(.conclusion): \(.display_title) \(.html_url)"'
+    done | sort -r
   fi
 } >"$OUT"
 
