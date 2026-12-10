@@ -17,10 +17,16 @@
 #                        its input, which defaults to true). When true, a passing
 #                        Renovate PR whose only changes under PROTECTED_PATHS are
 #                        `uses:` ref bumps skips the protected-paths override
+#   FOLLOW_UPS_FILE      JSON array of {title, body}: pre-existing bugs and deferred
+#                        work from the review (optional; empty or unset files nothing).
+#                        Agent PRs only: each becomes a needs-triage issue, linked
+#                        from the review comment. See lib/follow-ups.sh.
 #   GH_TOKEN             Agent App token: pull_requests, issues, checks and actions write
 set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+# shellcheck source=lib/follow-ups.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/follow-ups.sh"
 
 require_env REPO PR HEAD_SHA KIND VERDICT
 MAX_ROUNDS="${MAX_ROUNDS:-2}"
@@ -101,13 +107,46 @@ esac
 # Count earlier rounds before this run adds its own check run.
 prior="$(review_failures "$REPO" "$PR")"
 
+comment_url=""
 if [[ -n "${BODY_FILE:-}" && -s "$BODY_FILE" ]]; then
   {
     printf '## Agent review: %s\n\n' "$title"
     printf 'Reviewed commit %s.\n\n' "$HEAD_SHA"
     cat "$BODY_FILE"
   } >"$RUNNER_TEMP/review-comment.md"
-  gh pr comment "$PR" -R "$REPO" --body-file "$RUNNER_TEMP/review-comment.md" >/dev/null
+  comment_url="$(gh pr comment "$PR" -R "$REPO" --body-file "$RUNNER_TEMP/review-comment.md")"
+  comment_url="${comment_url##*$'\n'}"
+fi
+
+# File the review's follow-ups before the check run, so they exist before an
+# approval can merge the PR. Nothing here may stop the check run or change the
+# verdict, so every failure only warns.
+if [[ -n "${FOLLOW_UPS_FILE:-}" && -s "$FOLLOW_UPS_FILE" ]]; then
+  if [[ "$KIND" != "agent" ]]; then
+    # Issues filed here are authored by the App, which triage trusts. A
+    # Renovate review reads upstream release notes, which are untrusted.
+    notice "ignoring review follow-ups on a $KIND PR; only agent PRs file issues"
+  else
+    filed="$(file_follow_ups "$REPO" "$PR" "$HEAD_SHA" "${comment_url:-https://github.com/$REPO/pull/$PR}" "$FOLLOW_UPS_FILE")" ||
+      warn "filing follow-ups failed"
+    list=""
+    while IFS=' ' read -r status link; do
+      case "$status" in
+        filed) list+="- Filed: $link"$'\n' ;;
+        existing) list+="- Already open: $link"$'\n' ;;
+      esac
+    done <<<"$filed"
+    comment_id="${comment_url##*issuecomment-}"
+    if [[ -n "$list" && -n "$comment_url" && "$comment_id" =~ ^[0-9]+$ ]]; then
+      {
+        cat "$RUNNER_TEMP/review-comment.md"
+        printf '\n\n### Follow-ups\n\n%s' "$list"
+      } >"$RUNNER_TEMP/review-comment-final.md"
+      jq -n --rawfile body "$RUNNER_TEMP/review-comment-final.md" '{body: $body}' |
+        gh api -X PATCH "repos/$REPO/issues/comments/$comment_id" --input - >/dev/null ||
+        warn "could not add the follow-up links to the review comment"
+    fi
+  fi
 fi
 
 jq -n --arg sha "$HEAD_SHA" --arg c "$conclusion" --arg t "$title" --arg s "$SUMMARY" \
