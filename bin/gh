@@ -5,6 +5,8 @@
 # call and tells the agent to wait, which the unattended prompt forbids. gh has
 # no opt-out yet (https://github.com/cli/cli/issues/15113), so run the real gh
 # without the variables it detects. Remove this wrapper once an opt-out exists.
+# Exit codes: 126 when another copy of this wrapper is on PATH and would exec
+# this one back, 127 when no real gh is on PATH, otherwise gh's own.
 set -euo pipefail
 
 # Two separate copies of this wrapper on PATH would otherwise exec each other
