@@ -104,9 +104,11 @@ jobs:
           path_to_bun_executable: ${{ steps.setup.outputs.bun-path }}
           # A slash-only skill, so the run shows action sessions load skills by slash command.
           prompt: /${{ inputs.manual-skill }}
+          # Headroom over the 1-2 turns the skill needs: in a consumer checkout the
+          # session reads more project context, and 4-5 turns made the action fail.
           claude_args: >-
             --model claude-haiku-5-5
-            --max-turns 3
+            --max-turns 8
             --permission-mode bypassPermissions
             --append-system-prompt-file ${{ steps.setup.outputs.prompt-file }}
 
