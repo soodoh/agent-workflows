@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# A stand-in for `gh`, for offline tests of the scripts (see dev/test.sh).
+# Put it first on PATH as `gh`, e.g. through a symlink in a temp dir.
+#
+# Environment:
+#   STUB_GH_FIXTURES  colon-separated fixture directories, searched in order
+#   STUB_GH_LOG       file that gets one line per call (optional)
+#
+# Call line: the arguments joined with single spaces, without the leading
+# `gh`, with each newline written as `\n`. `gh pr edit 7 --add-label x` has
+# the call line `pr edit 7 --add-label x`.
+#
+# Fixtures: every `*.fixture` file in the fixture directories. A fixture is a
+# header, a `---` line, then the body (the response, as JSON before any --jq):
+#
+#   match: pr view 7 -R soodoh/example --json *
+#   exit: 1             (optional, default 0)
+#   stderr: some text   (optional, printed to stderr)
+#   ---
+#   {"state": "OPEN"}
+#
+# Matching rule: `match` is compared with the whole call line, and only `*` is
+# a wildcard (any text, including none); every other character is literal.
+# The first matching fixture wins: directories in STUB_GH_FIXTURES order, then
+# files by name within a directory. A file without a `---` line has an empty
+# body.
+#
+# Output: with exit 0, the body goes through `jq -r EXPR` when the call has
+# `--jq EXPR` (or `-q EXPR`), with or without --paginate, as gh does;
+# otherwise it is printed as is (as for --json). With a non-zero exit, only
+# stderr is printed. A fixture is one response: gh applies --jq to each page
+# of a --paginate call, so write a multi-page result as a single page.
+#
+# Log: each call appends its call line to STUB_GH_LOG. With `--input -` the
+# stub reads stdin and appends ` <<< ` and the payload; with `--body-file F`
+# it appends ` <<< ` and the contents of F (newlines as `\n` in both). Stdin is
+# read for nothing else; `--body-file -` is an error, since gh would read
+# stdin there. dev/test.sh runs scripts with stdin from /dev/null, so a script
+# that reads stdin where it shouldn't gets nothing rather than hanging.
+#
+# A call with no matching fixture is logged as `UNMATCHED <call line>`, printed
+# to stderr, and exits 127. A broken setup is logged as `STUB-ERROR <message>`,
+# printed to stderr, and exits 2. Every call checks every fixture directory
+# and file, not only those before the match. Broken setups:
+#   - STUB_GH_FIXTURES unset, or naming a directory that doesn't exist
+#   - a fixture header without `match:`, or with a line other than `match:`,
+#     `exit:` and `stderr:`
+#   - a non-numeric `exit:`
+#   - under --jq, a matched body that is empty or isn't valid JSON, or an
+#     expression that jq fails on
+#   - `--body-file -`, or a `--body-file` that isn't readable
+# dev/test.sh fails a case on either log line, so a case can't pass without
+# its fixtures even when the script ignores gh's exit status.
+set -euo pipefail
+
+# oneline TEXT: TEXT with each newline written as `\n`. The variables keep the
+# replacement literal in bash 3.2 too.
+oneline() { local s="$1" nl=$'\n' esc='\n'; printf '%s' "${s//$nl/$esc}"; }
+
+line="$(oneline "$*")"
+
+# log_line TEXT: append TEXT to STUB_GH_LOG, if set.
+log_line() { [[ -z "${STUB_GH_LOG:-}" ]] || printf '%s\n' "$1" >>"$STUB_GH_LOG"; }
+
+# stub_error MESSAGE: log and print MESSAGE, then exit 2.
+stub_error() {
+  log_line "STUB-ERROR $1"
+  printf 'stub-gh: %s\n' "$1" >&2
+  exit 2
+}
+jq_expr="" has_jq="" payload="" has_payload=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  next="${args[i + 1]-}"
+  case "${args[i]}" in
+    --jq | -q) has_jq=1 jq_expr="$next" ;;
+    --jq=*) has_jq=1 jq_expr="${args[i]#--jq=}" ;;
+    --input) [[ "$next" != "-" ]] || { has_payload=1 payload="$(cat)"; } ;;
+    --body-file)
+      [[ "$next" != "-" ]] || stub_error "--body-file - is not supported, use --input -: gh $line"
+      payload="$(cat -- "$next" 2>/dev/null)" ||
+        stub_error "--body-file $next is not readable: gh $line"
+      has_payload=1 ;;
+  esac
+done
+
+entry="$line"
+[[ -z "$has_payload" ]] || entry+=" <<< $(oneline "$payload")"
+
+# glob PATTERN: the pattern as a bash glob in which only `*` is special.
+# dev/test.sh has a copy (this file runs on its own as `gh`); keep both equal.
+# shellcheck disable=SC2001 # a ${var//} replacement can't use \& before bash 5.2
+glob() { sed 's/[^*]/\\&/g' <<<"$1"; }
+
+found="" exit_code=0 stderr="" body=""
+[[ -n "${STUB_GH_FIXTURES:-}" ]] || stub_error "STUB_GH_FIXTURES is not set: gh $line"
+IFS=: read -r -a dirs <<<"$STUB_GH_FIXTURES"
+for dir in "${dirs[@]}"; do
+  [[ -d "$dir" ]] || stub_error "fixture directory $dir does not exist: gh $line"
+  for file in "$dir"/*.fixture; do
+    [[ -f "$file" ]] || continue
+    match="" code=0 err="" text="" in_body=""
+    while IFS= read -r fline || [[ -n "$fline" ]]; do
+      if [[ -n "$in_body" ]]; then text+="$fline"$'\n'; continue; fi
+      case "$fline" in
+        ---) in_body=1 ;;
+        "match: "*) match="${fline#match: }" ;;
+        "exit: "*) code="${fline#exit: }" ;;
+        "stderr: "*) err="${fline#stderr: }" ;;
+        *) stub_error "$file has an unknown header line: $fline" ;;
+      esac
+    done <"$file"
+    [[ -n "$match" ]] || stub_error "$file has no match: line"
+    [[ "$code" =~ ^[0-9]+$ ]] || stub_error "$file has a non-numeric exit: $code"
+    # Keep scanning after the first match, so every fixture gets checked.
+    # shellcheck disable=SC2053 # the right side is a glob on purpose
+    if [[ -z "$found" && "$line" == $(glob "$match") ]]; then
+      found="$file" exit_code="$code" stderr="$err" body="$text"
+    fi
+  done
+done
+
+if [[ -z "$found" ]]; then
+  log_line "UNMATCHED $entry"
+  printf 'stub-gh: no fixture for: gh %s\n' "$line" >&2
+  exit 127
+fi
+log_line "$entry"
+
+[[ -z "$stderr" ]] || printf '%s\n' "$stderr" >&2
+[[ "$exit_code" == 0 ]] || exit "$exit_code"
+if [[ -n "$has_jq" ]]; then
+  [[ -n "${body//[[:space:]]/}" ]] || stub_error "$found has an empty body: gh $line"
+  jq empty <<<"$body" 2>/dev/null || stub_error "$found has a body that isn't valid JSON: gh $line"
+  jq -r "$jq_expr" <<<"$body" || stub_error "jq failed on $found: gh $line"
+else
+  printf '%s' "$body"
+fi

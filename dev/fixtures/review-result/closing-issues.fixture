@@ -1,0 +1,3 @@
+match: api graphql -F owner=soodoh -F name=example -F number=7 -f query=*closingIssuesReferences*
+---
+{"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": [{"number": 12}]}}}}}

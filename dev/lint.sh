@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Run the CI checks locally: shellcheck, actionlint and zizmor, at the versions
-# pinned in .github/workflows/ci.yml. Installs actionlint into a cache directory
-# (checksum verified) when the right version isn't on PATH; zizmor runs through
-# pipx or uvx. Pass GH_TOKEN to enable zizmor's online audits.
+# pinned in .github/workflows/ci.yml, then the dev/test.sh regression tests.
+# Installs actionlint into a cache directory (checksum verified) when the right
+# version isn't on PATH; zizmor runs through pipx or uvx. Pass GH_TOKEN to enable
+# zizmor's online audits.
 #
 # Usage: dev/lint.sh [shellcheck]
 # With no argument it runs every check. The "shellcheck" argument runs only that
@@ -17,7 +18,7 @@ case "${1-}" in
 esac
 
 echo "shellcheck"
-shellcheck scripts/*.sh scripts/lib/*.sh dev/*.sh
+shellcheck scripts/*.sh scripts/lib/*.sh dev/*.sh dev/stub-gh
 [[ "$mode" == all ]] || exit 0
 
 ci=.github/workflows/ci.yml
@@ -61,3 +62,6 @@ else echo "zizmor needs pipx or uvx" >&2; exit 1; fi
 online=(--offline)
 [[ -z "${GH_TOKEN:-}" ]] || online=()
 "${run[@]}" ${online[@]+"${online[@]}"} .github/workflows .github/actions templates/agents.yml
+
+echo "test"
+dev/test.sh

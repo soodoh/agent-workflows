@@ -1,0 +1,3 @@
+match: pr view 9 -R soodoh/example --json author,headRefName,state,mergedAt,labels
+---
+{"author": {"login": "someone"}, "headRefName": "agent/12-fix-it", "state": "CLOSED", "mergedAt": null, "labels": [{"name": "ready-for-human"}]}

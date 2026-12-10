@@ -1,0 +1,1 @@
+match: issue close 12 -R soodoh/example --reason *
