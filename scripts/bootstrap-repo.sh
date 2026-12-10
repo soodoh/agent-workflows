@@ -196,7 +196,8 @@ policy_body="$(jq -n --arg name "$policy_name" '{
   name: $name, enforcement: "active",
   conditions: {workflow_path: {include: [".github/workflows/agents.yml"], exclude: []}},
   rules: [{type: "restrict_action_events", parameters: {allowed_events:
-    ["issues", "issue_comment", "pull_request_target", "workflow_run", "workflow_dispatch", "schedule"]}}]
+    ["issues", "issue_comment", "pull_request_target", "pull_request_review",
+     "pull_request_review_comment", "workflow_run", "workflow_dispatch", "schedule"]}}]
 }')"
 policy_id="$(gh api -H "$api_version" "repos/$repo/actions/policies" 2>/dev/null |
   jq -r --arg n "$policy_name" '.policies[]? | select(.name == $n) | .id' || true)"

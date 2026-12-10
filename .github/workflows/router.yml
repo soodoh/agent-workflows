@@ -1,0 +1,186 @@
+name: router
+
+# Routes every agent event to its stage. Each repo's agents.yml (templates/agents.yml)
+# is a thin caller: it lists the events and calls this workflow, so a routing
+# change here reaches every consumer without editing their callers.
+#
+# A called workflow sees the caller's github context: github.event_name, the
+# event payload and github.event.inputs (the caller's workflow_dispatch inputs).
+# inputs.* here means this workflow's own workflow_call inputs. vars.* resolve
+# against the caller repo. Each stage call passes secrets: inherit again;
+# inheritance doesn't skip a level.
+#
+# Nesting is caller -> router -> stage; README.md ("Routing") has the limits.
+# No concurrency here: the stages set their own groups with explicit names
+# (retro.yml at workflow level, the rest per job), and the caller sets none.
+
+on:
+  workflow_call:
+    inputs:
+      auto-merge:
+        description: Turn on auto-merge for implement's PRs, and back on when respond resumes one. Off leaves every PR for the owner to merge or close.
+        type: boolean
+        default: true
+      renovate-uses-exemption:
+        description: Passed to review. Set false to send every Renovate PR that touches .github/ to the owner, even when it only bumps uses refs.
+        type: boolean
+        default: true
+
+permissions: {}
+
+# A ready-for-agent label starts both implement and to-tickets; their guard jobs
+# decide which one applies (to-tickets takes specs, implement takes the rest).
+# The caller also listens to events no job here uses yet (for example PR reviews,
+# and label removals); every job skips on those, so the ifs name their actions.
+
+jobs:
+  triage:
+    if: >-
+      (github.event_name == 'issues' && github.event.action == 'labeled' &&
+       github.event.label.name == 'needs-triage') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.task == 'triage')
+    uses: soodoh/agent-workflows/.github/workflows/triage.yml@main
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      id-token: write
+    with:
+      number: ${{ github.event.issue.number || github.event.inputs.number }}
+      reason: ${{ github.event.inputs.reason }}
+    secrets: inherit
+
+  implement:
+    if: >-
+      (github.event_name == 'issues' && github.event.action == 'labeled' &&
+       github.event.label.name == 'ready-for-agent') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.task == 'implement')
+    uses: soodoh/agent-workflows/.github/workflows/implement.yml@main
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      id-token: write
+    with:
+      number: ${{ github.event.issue.number || github.event.inputs.number }}
+      reason: ${{ github.event.inputs.reason }}
+      auto-merge: ${{ inputs.auto-merge }}
+    secrets: inherit
+
+  to-tickets:
+    if: >-
+      (github.event_name == 'issues' && github.event.action == 'labeled' &&
+       github.event.label.name == 'ready-for-agent') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.task == 'to-tickets')
+    uses: soodoh/agent-workflows/.github/workflows/to-tickets.yml@main
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      id-token: write
+    with:
+      number: ${{ github.event.issue.number || github.event.inputs.number }}
+      reason: ${{ github.event.inputs.reason }}
+    secrets: inherit
+
+  respond:
+    if: >-
+      github.event_name == 'issue_comment' &&
+      github.event.comment.user.login == 'soodoh' &&
+      contains(github.event.issue.labels.*.name, 'agent-waiting')
+    uses: soodoh/agent-workflows/.github/workflows/respond.yml@main
+    permissions: {}
+    with:
+      number: ${{ github.event.issue.number }}
+      auto-merge: ${{ inputs.auto-merge }}
+    secrets: inherit
+
+  # The caller also delivers labeled and unlabeled PR events, so name the
+  # actions that start a review rather than excluding only closed.
+  review:
+    if: >-
+      (github.event_name == 'pull_request_target' &&
+       contains(fromJSON('["opened", "synchronize", "reopened", "ready_for_review"]'), github.event.action) &&
+       !github.event.pull_request.draft &&
+       (github.event.pull_request.user.login == vars.AGENT_BOT_LOGIN ||
+        github.event.pull_request.user.login == 'soodoh' ||
+        github.event.pull_request.user.login == 'renovate[bot]')) ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.task == 'review')
+    uses: soodoh/agent-workflows/.github/workflows/review.yml@main
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    with:
+      number: ${{ github.event.pull_request.number || github.event.inputs.number }}
+      renovate-uses-exemption: ${{ inputs.renovate-uses-exemption }}
+    secrets: inherit
+
+  fix:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.task == 'fix'
+    uses: soodoh/agent-workflows/.github/workflows/fix.yml@main
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      id-token: write
+    with:
+      number: ${{ github.event.inputs.number }}
+      reason: ${{ github.event.inputs.reason }}
+    secrets: inherit
+
+  # A closed agent PR settles its issue, so the sweep doesn't start it again.
+  pr-closed:
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      github.event.action == 'closed' &&
+      github.event.pull_request.user.login == vars.AGENT_BOT_LOGIN
+    uses: soodoh/agent-workflows/.github/workflows/pr-closed.yml@main
+    permissions: {}
+    with:
+      number: ${{ format('{0}', github.event.pull_request.number) }}
+    secrets: inherit
+
+  ci-failure:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      startsWith(github.event.workflow_run.head_branch, 'agent/')
+    uses: soodoh/agent-workflows/.github/workflows/ci-failure.yml@main
+    permissions: {}
+    secrets: inherit
+
+  unblock:
+    if: >-
+      (github.event_name == 'issues' && github.event.action == 'closed') ||
+      (github.event_name == 'schedule' && github.event.schedule == '17 7 * * *') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.task == 'sweep')
+    uses: soodoh/agent-workflows/.github/workflows/unblock.yml@main
+    permissions: {}
+    with:
+      closed: ${{ github.event_name == 'issues' && format('{0}', github.event.issue.number) || '' }}
+      limit: ${{ github.event_name == 'issues' && 3 || 5 }}
+    secrets: inherit
+
+  # Checked on each run-notes comment and daily; retro.yml runs the retro once
+  # 10 run notes are pending, or the oldest is a week old. Dispatch forces one.
+  retro:
+    if: >-
+      (github.event_name == 'issue_comment' &&
+       github.event.comment.user.login == vars.AGENT_BOT_LOGIN &&
+       contains(github.event.comment.body, 'Run notes')) ||
+      (github.event_name == 'schedule' && github.event.schedule == '41 8 * * *') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.task == 'retro')
+    uses: soodoh/agent-workflows/.github/workflows/retro.yml@main
+    permissions:
+      contents: read
+      id-token: write
+    secrets: inherit
+
+  smoke:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.task == 'smoke'
+    uses: soodoh/agent-workflows/.github/workflows/smoke.yml@main
+    permissions:
+      contents: read
+      id-token: write
+    secrets: inherit
