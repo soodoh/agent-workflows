@@ -19,6 +19,22 @@ esac
 
 echo "shellcheck"
 shellcheck scripts/*.sh scripts/lib/*.sh dev/*.sh dev/stub-gh
+
+# Scripts that are run directly must be 100755 in the index, which is what gets
+# committed and checked out. scripts/lib/*.sh is sourced, so it is exempt: the
+# :(glob) pathspecs stop "*" at "/", leaving scripts/lib/ out.
+echo "file modes"
+not_executable=()
+while IFS=$' \t' read -r file_mode _ _ file; do
+  [[ "$file_mode" == 100755 ]] || not_executable+=("$file")
+done < <(git ls-files -s -- ':(glob)scripts/*.sh' ':(glob)dev/*.sh' dev/stub-gh)
+if ((${#not_executable[@]})); then
+  echo "not executable in the git index (mode must be 100755):" >&2
+  printf '  %s\n' "${not_executable[@]}" >&2
+  echo "fix: git update-index --chmod=+x <path>, or chmod +x <path> then git add <path>" >&2
+  exit 1
+fi
+
 [[ "$mode" == all ]] || exit 0
 
 ci=.github/workflows/ci.yml
