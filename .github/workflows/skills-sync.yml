@@ -1,0 +1,199 @@
+name: skills-sync
+
+# Update the vendored skills (.agents/skills, skills-lock.json) from upstream
+# with the pinned skills CLI, and open or update one PR on skills-sync for the
+# owner. The Agent App pushes, so CI (and the drift check) runs on the PR.
+# Never merges and never pushes to main.
+#
+# Two jobs: `update` runs the third-party CLI with no token, no secrets and no
+# environment, and hands the result over as an artifact. `publish` mints the
+# token in the agents environment, copies in only the two synced paths and
+# pushes. Nothing the CLI ran can touch the runner that holds the token.
+
+on:
+  schedule:
+    - cron: "29 6 * * 1" # Mondays
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: skills-sync
+  cancel-in-progress: false
+
+env:
+  ARTIFACT: synced-skills
+  SKILLS_VERSION: 1.9.1 # renovate: datasource=npm depName=skills
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    outputs:
+      changed: ${{ steps.update.outputs.changed }}
+    env:
+      DISABLE_TELEMETRY: "1"
+      DO_NOT_TRACK: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Update the skills
+        id: update
+        run: |
+          npx -y "skills@${SKILLS_VERSION}" update -p -y
+          if [[ -z "$(git status --porcelain -- .agents/skills skills-lock.json)" ]]; then
+            echo "The vendored skills are up to date." >>"$GITHUB_STEP_SUMMARY"
+            echo "changed=false" >>"$GITHUB_OUTPUT"
+          else
+            # A tarball keeps file modes, which the artifact itself drops.
+            tar -cf "$RUNNER_TEMP/skills.tar" .agents/skills skills-lock.json
+            echo "changed=true" >>"$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload the updated skills
+        if: steps.update.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: ${{ runner.temp }}/skills.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: update
+    if: needs.update.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: agents
+      deployment: false
+    permissions: {}
+    env:
+      BRANCH: skills-sync
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Download the updated skills
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: ${{ runner.temp }}/synced-skills
+
+      # Take only the two synced paths from the artifact, replacing them whole so
+      # a skill removed upstream is removed here too.
+      - name: Replace the vendored skills
+        env:
+          SRC: ${{ runner.temp }}/synced-skills
+        run: |
+          tar -xf "$SRC/skills.tar" -C "$SRC"
+          [[ -d "$SRC/.agents/skills" && -f "$SRC/skills-lock.json" ]] || {
+            echo "::error::The artifact lacks .agents/skills or skills-lock.json"
+            exit 1
+          }
+          rm -rf .agents/skills skills-lock.json
+          cp -R "$SRC/.agents/skills" .agents/skills
+          cp "$SRC/skills-lock.json" skills-lock.json
+
+      - name: Mint the Agent App token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open or update the PR
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          SLUG: ${{ steps.token.outputs.app-slug }}
+        run: |
+          paths=(.agents/skills skills-lock.json)
+          if [[ -z "$(git status --porcelain -- "${paths[@]}")" ]]; then
+            echo "The vendored skills are up to date." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          name="${SLUG}[bot]"
+          id="$(gh api "/users/${SLUG}%5Bbot%5D" --jq .id)"
+          git config user.name "$name"
+          git config user.email "${id}+${name}@users.noreply.github.com"
+          gh auth setup-git
+          # No repo hooks run while the token is in reach.
+          g() { git -c core.hooksPath=/dev/null "$@"; }
+
+          g switch -c "$BRANCH"
+          g add -A -- "${paths[@]}"
+          g commit -q -m "chore(skills): sync vendored skills from upstream"
+          changed="$(git diff --stat HEAD~1 -- "${paths[@]}")"
+
+          # The update's identity: the tree hashes of the two synced paths. They
+          # don't change when main moves on or the branch is pushed again.
+          update_id() { git rev-parse "$1:.agents/skills" "$1:skills-lock.json" | paste -sd' '; }
+          # The identity of a remote ref's update, or nothing if it can't be fetched.
+          remote_id() { g fetch -q --depth=1 origin "$1" 2>/dev/null && update_id FETCH_HEAD; }
+          mine="$(update_id HEAD)"
+
+          # Only the App's own same-repo sync PRs count: `--head` matches the
+          # branch name alone, so a fork PR from a branch with the same name
+          # would otherwise be edited, or block or suppress the update.
+          sync_prs() {
+            gh pr list --head "$BRANCH" --base main --app "$SLUG" --limit 100 "$@"
+          }
+          pr="$(sync_prs --state open --json number,isCrossRepository \
+            --jq '[.[] | select(.isCrossRepository == false)][0].number // empty')"
+          if [[ -z "$pr" ]]; then
+            # Don't reopen an update the owner closed unmerged, or recreate its
+            # deleted branch; a new upstream change opens a new PR.
+            # refs/pull/<n>/head outlives a deleted branch. Assigned first so a
+            # gh failure stops the job instead of pushing.
+            closed="$(sync_prs --state closed --json number,mergedAt,isCrossRepository \
+              --jq '.[] | select(.mergedAt == null and .isCrossRepository == false) | .number')"
+            for n in $closed; do
+              if [[ "$(remote_id "refs/pull/$n/head")" == "$mine" ]]; then
+                echo "PR #$n with this update was closed without merging; not reopening it." >>"$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+            done
+          fi
+
+          body="$RUNNER_TEMP/pr-body.md"
+          # shellcheck disable=SC2016 # the backticks are Markdown
+          {
+            printf 'Weekly sync of `.agents/skills` and `skills-lock.json` from upstream with `skills@%s update -p -y` (the `skills-sync` workflow).\n\n' "$SKILLS_VERSION"
+            cat <<'EOF'
+          Agent runs in every consumer repo get these skills from `main` (`agent-setup` links them into `~/.claude/skills`), so merging this changes them everywhere on the next run. Read the skill changes before merging. The `skills drift` CI job checks that the files match the lock.
+
+          EOF
+            printf '```\n%s\n```\n' "$changed"
+          } >"$body"
+
+          # Leave the branch alone when it already holds the same update, so an
+          # open PR isn't re-reviewed every week for nothing.
+          if [[ "$(remote_id "$BRANCH")" == "$mine" ]]; then
+            echo "$BRANCH already has this update." >>"$GITHUB_STEP_SUMMARY"
+            pushed=false
+          else
+            g push -f origin "HEAD:refs/heads/$BRANCH"
+            pushed=true
+          fi
+
+          if [[ -n "$pr" ]]; then
+            # Keep the open PR's body in step with the update it now holds.
+            if [[ "$pushed" == true ]]; then
+              gh pr edit "$pr" --body-file "$body" >/dev/null
+              echo "Updated PR #$pr." >>"$GITHUB_STEP_SUMMARY"
+            else
+              echo "PR #$pr is already up to date." >>"$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
+          fi
+          gh pr create --base main --head "$BRANCH" \
+            --title "chore(skills): sync vendored skills from upstream" \
+            --body-file "$body" >>"$GITHUB_STEP_SUMMARY"

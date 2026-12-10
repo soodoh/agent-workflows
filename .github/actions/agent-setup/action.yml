@@ -309,6 +309,33 @@ runs:
         # The script writes its outputs to $GITHUB_OUTPUT itself.
         "$GITHUB_ACTION_PATH/../../../scripts/pr-open.sh"
 
+    - name: Link the shared skills
+      shell: bash
+      run: |
+        # Serve this repo's vendored skills as user-level (personal) skills, for
+        # every caller. Claude Code ranks personal over project, so these
+        # override a consumer's own .claude/skills copy with the same name.
+        src="$AGENT_WORKFLOWS_DIR/.agents/skills"
+        dest="$HOME/.claude/skills"
+        mkdir -p "$dest"
+        linked=0
+        for dir in "$src"/*/; do
+          dir="${dir%/}"
+          name="$(basename "$dir")"
+          [[ -f "$dir/SKILL.md" ]] || continue
+          if [[ -e "$dest/$name" && ! -L "$dest/$name" ]]; then
+            echo "::warning::$dest/$name already exists and is not a link; left as is."
+            continue
+          fi
+          ln -sfn "$dir" "$dest/$name"
+          linked=$((linked + 1))
+        done
+        if [[ "$linked" == 0 ]]; then
+          echo "::error::Linked no skills from $src: no folder with a SKILL.md that isn't already a real folder in $dest."
+          exit 1
+        fi
+        echo "Linked $linked skills from $src into $dest"
+
     - name: Check out the repository
       if: inputs.checkout == 'true' && steps.pr-state.outputs.open != 'false'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
