@@ -14,6 +14,7 @@ CI fails on an agent/* branch ──> ci-failure ──> fix (2 attempts) ──
 issue closed / daily sweep ──> unblock ──> implement for issues with no open blockers
                            └─> fix (rebase) for agent PRs that conflict with main
 owner comments on an agent-waiting thread ──> respond ──> re-runs the waiting stage
+agent PR closed ──> pr-closed ──> issue closed (completed if merged, not planned if closed unmerged)
 10 run notes, or one a week old ──> retro ──> issues labelled retro + needs-triage
 manual ──> smoke
 ```
@@ -21,7 +22,7 @@ manual ──> smoke
 | Workflow | Trigger in the caller | Agent | What it does |
 | --- | --- | --- | --- |
 | `triage.yml` | `needs-triage` label, or dispatch `task=triage` | Opus, high | `/triage` on one issue, adapted for unattended use |
-| `implement.yml` | `ready-for-agent` label, or dispatch `task=implement` | Sonnet, high (Opus with `model:opus`) | `/implement`, push, PR with `Closes #N`, `gh pr merge --auto --squash` |
+| `implement.yml` | `ready-for-agent` label, or dispatch `task=implement` | Sonnet, high (Opus with `model:opus`) | `/implement`, push, PR with `Closes #N`, `gh pr merge --auto --squash` (input `auto-merge: false` leaves the PR for the owner) |
 | `to-tickets.yml` | `ready-for-agent` label on a spec, or dispatch | Opus, high | First pass posts the breakdown and waits; second pass publishes sub-issues |
 | `respond.yml` | owner comment on an `agent-waiting` issue or PR | none | Removes `agent-waiting` and dispatches the waiting stage |
 | `review.yml` | `pull_request_target` on PRs by the agent App's bot (`vars.AGENT_BOT_LOGIN`) or `renovate[bot]` | Opus, high | `/code-review` of the diff only, PR comment, `agent-review` check run |
@@ -29,6 +30,7 @@ manual ──> smoke
 | `ci-failure.yml` | `workflow_run` of CI, failed, on `agent/*` | none | Dispatches `fix` (max 2 per PR), then escalates |
 | `unblock.yml` | `issues: closed`, daily schedule, or dispatch `task=sweep` | none | Dispatches `implement` for unblocked issues (3 per close, 5 per sweep), and `fix` with `reason=conflict` for agent PRs that conflict with their base (once per head commit, 2 attempts, then `ready-for-human`) |
 | `retro.yml` | each run-notes comment, daily schedule, or dispatch `task=retro` | Opus, high (only when due) | `/retro` on the activity since the last retro once 10 run notes are pending or the oldest is 7 days old (dispatch always runs), files issues, then marks the notes it reviewed |
+| `pr-closed.yml` | `pull_request_target: closed` on a PR by the agent App | none | Closes the PR's issue (from `agent/<n>-…`): completed if merged; not planned, with a comment and the agent labels removed, if someone other than the App closed it unmerged. Otherwise the daily sweep would implement the issue again |
 | `smoke.yml` | dispatch `task=smoke` | Haiku | End-to-end setup check, results in the step summary |
 
 Follow-up stages start with `gh workflow run agents.yml --ref main` using an Agent App token. App-token events trigger workflows; `GITHUB_TOKEN` events don't, which is why the gate jobs use `GITHUB_TOKEN` for the `agent-working` claim (it must not start anything).
@@ -86,6 +88,7 @@ One App, `soodoh-agent` (bot login `soodoh-agent[bot]`, kept in `vars.AGENT_BOT_
 | ci-failure | contents, issues, pull_requests, actions: write |
 | respond | issues, actions: write; pull_requests: read |
 | unblock | actions: write; issues, pull_requests: read |
+| pr-closed | issues: write; pull_requests: read |
 | retro | issues: write; contents, pull_requests, actions: read (current repo and `agent-workflows`). A separate issues and pull_requests write token, not given to the session, marks the reviewed run notes |
 | smoke | contents, issues: read |
 
