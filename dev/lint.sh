@@ -46,12 +46,16 @@ fi
 
 # A leftover merge-conflict marker in any tracked file fails. These are the lines
 # git writes: seven "<" or ">" followed by a space or the end of the line, and a
-# line of exactly seven "=". dev/lint.sh is excluded because it holds the
-# pattern. git grep exits 0 when it finds a marker, 1 when it finds none, and
-# anything else on an error, so read the status instead of letting set -e act.
+# line of exactly seven "=". Two paths are excluded: dev/lint.sh holds the
+# pattern, and .agents/skills/ is vendored, so a legitimate "=======" Markdown
+# setext underline in an upstream skill must not fail lint and the file can't be
+# edited here; the CI "skills drift" job already fails on any local change to it,
+# a leftover marker included. git grep exits 0 when it finds a marker, 1 when it
+# finds none, and anything else on an error, so read the status instead of
+# letting set -e act.
 echo "conflict markers"
 status=0
-markers="$(git grep -nIE '^(<{7}|>{7})( |$)|^={7}$' -- . ':!dev/lint.sh')" || status=$?
+markers="$(git grep -nIE '^(<{7}|>{7})( |$)|^={7}$' -- . ':!dev/lint.sh' ':!.agents/skills')" || status=$?
 case "$status" in
   0)
     echo "conflict markers found (path:line:text):" >&2
