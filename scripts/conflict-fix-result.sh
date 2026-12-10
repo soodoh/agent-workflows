@@ -9,7 +9,8 @@
 #   HEAD_SHA      the PR's head when the gate read it, before the session
 #   OUTCOME       the session step's outcome (success, failure, cancelled, skipped)
 #   RUN_URL       this run's URL
-#   GH_TOKEN      Agent App token: pull_requests and issues write
+#   GH_TOKEN      Agent App token: contents, pull_requests and issues write
+#                 (contents: turning auto-merge off)
 set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
