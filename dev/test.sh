@@ -884,6 +884,16 @@ t_respond_renovate_pr_keeps_the_labels_when_filing_fails() {
   expect_no_call 'issue edit *'
 }
 
+# Without COMMENT_ID and with no owner comment there is no decision to quote.
+t_respond_renovate_pr_without_an_owner_comment_files_nothing() {
+  fixtures respond-renovate-no-owner-comment respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}"
+  expect_status 1
+  expect_stderr '::error::no owner comment found on #7*'
+  expect_no_call 'issue create *'
+  expect_no_call 'issue edit *'
+}
+
 t_respond_renovate_pr_rejects_a_non_numeric_comment_id() {
   fixtures respond-renovate-pr
   run scripts/respond.sh "${respond_env[@]}" COMMENT_ID='99/../../x'

@@ -87,8 +87,8 @@ if [[ "$stage" == "upgrade-issue" ]]; then
     [[ -n "$decision" ]] || die "no owner comment found on #$NUMBER to use as the decision"
     body_file="$(mktemp)"
     printf '%s\n' "$decision" >"$body_file"
-    # Run in the current shell so a failure of the write stops the script
-    # before the labels come off: nothing is lost when the filing fails.
+    # A failed filing stops the script before the labels come off, so the owner
+    # can reply again.
     issue_url="$(file_upgrade_issue "$REPO" "$pr_url" "$(jq -r '.title' <<<"$json")" "$body_file" decision)" ||
       { rm -f "$body_file"; die "could not file the upgrade issue for $pr_url"; }
     rm -f "$body_file"

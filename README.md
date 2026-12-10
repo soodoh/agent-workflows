@@ -195,7 +195,7 @@ Sessions run without root, so they can't read the runner worker's memory, which 
 | `agent-working` | gate jobs | Claimed; removed when the run ends |
 | `agent-waiting` | agents, escalations on agent PRs on an issue branch and on Renovate PRs the model sent to the owner | Asked `@soodoh` a question, or an agent PR on an issue branch (or a Renovate PR after a `human` verdict) was escalated; the owner's next comment resumes the stage (on a Renovate PR, files an upgrade issue). Review and fix leave the PR alone meanwhile, as for `ready-for-human` |
 | `model:opus` | owner, triage, to-tickets | Implement and fix with Opus |
-| `ready-for-human` | escalations, triage | The automation stops here (review still reports verdicts and files follow-ups on a terminal review, but dispatches no fix, adds no label and doesn't ping; a verdict that would escalate still turns auto-merge off). On an escalated agent PR on an issue branch, the owner's next comment on the PR removes it from the PR and its issues |
+| `ready-for-human` | escalations, triage | The automation stops here (review still reports verdicts and files follow-ups on a terminal review, but dispatches no fix, adds no label and doesn't ping; a verdict that would escalate still turns auto-merge off). On an escalated agent PR on an issue branch, the owner's next comment on the PR removes it from the PR and its issues; on an escalated Renovate PR, the reply removes it from the PR |
 | `retro` | retro | Filed by the retro |
 
 ## Unattended rules
