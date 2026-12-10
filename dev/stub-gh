@@ -27,8 +27,9 @@
 #
 # Output: with exit 0, the body goes through `jq -r EXPR` when the call has
 # `--jq EXPR` (or `--jq=EXPR` or `-q EXPR`), with or without --paginate, as gh does;
-# otherwise it is printed as is (as for --json). With a non-zero exit, only
-# stderr is printed. A fixture is one response: gh applies --jq to each page
+# otherwise it is printed as is (as for --json). With a non-zero exit, stderr
+# is printed and the body goes to stdout as is, without --jq: real `gh api`
+# writes the error response body to stdout when a call fails. A fixture is one response: gh applies --jq to each page
 # of a --paginate call, so write a multi-page result as a single page.
 #
 # Log: each call appends its call line to STUB_GH_LOG. With `--input -` the
@@ -143,7 +144,10 @@ fi
 log_line "$entry"
 
 [[ -z "$stderr" ]] || printf '%s\n' "$stderr" >&2
-[[ "$exit_code" == 0 ]] || exit "$exit_code"
+if [[ "$exit_code" != 0 ]]; then
+  printf '%s' "$body"
+  exit "$exit_code"
+fi
 if [[ -n "$has_jq" ]]; then
   [[ -n "${body//[[:space:]]/}" ]] || stub_error "$found has an empty body: gh $line"
   jq empty <<<"$body" 2>/dev/null || stub_error "$found has a body that isn't valid JSON: gh $line"
