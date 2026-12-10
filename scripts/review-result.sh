@@ -34,8 +34,9 @@
 #                        Agent PRs only: each becomes a needs-triage issue, linked
 #                        from the review comment. Filed only on a terminal review:
 #                        pass, human, changes at MAX_ROUNDS, or changes on a head
-#                        that isn't agent/* (a changes round below the limit that
-#                        dispatches fix files nothing, nor does a held PR's).
+#                        that isn't agent/* (a changes round below the limit on an
+#                        agent/* head files nothing, whether it dispatches fix or
+#                        the PR is held).
 #                        See lib/follow-ups.sh.
 #   GH_TOKEN             Agent App token: pull_requests, issues, checks and actions write
 set -euo pipefail
