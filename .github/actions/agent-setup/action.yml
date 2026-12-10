@@ -340,6 +340,14 @@ runs:
       env:
         SETUP_COMMAND: ${{ inputs.setup-command }}
         BUN_PATH: ${{ steps.setup-bun.outputs.bun-path }}
+        SETUP_RETRY_DELAY: "30"
       run: |
-        bash -euo pipefail -c "$SETUP_COMMAND"
+        # One retry after a pause: a mirror or registry blip (apt, npm) shouldn't
+        # fail the whole job. A second failure fails the step. bun-path is
+        # written only after an install succeeds.
+        if ! bash -euo pipefail -c "$SETUP_COMMAND"; then
+          echo "::warning title=Setup command failed::The setup command failed; retrying once in ${SETUP_RETRY_DELAY}s."
+          sleep "$SETUP_RETRY_DELAY"
+          bash -euo pipefail -c "$SETUP_COMMAND"
+        fi
         echo "bun-path=$BUN_PATH" >>"$GITHUB_OUTPUT"

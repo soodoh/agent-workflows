@@ -79,6 +79,10 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    # Read by the report-setup-failure job. Job outputs are evaluated when the
+    # job ends, including after a failure.
+    outputs:
+      setup-outcome: ${{ steps.setup.outcome }}
     steps:
       - name: Set up the agent
         id: setup
@@ -164,3 +168,36 @@ jobs:
           OUTCOME: ${{ steps.claude.outcome }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: '"$AGENT_WORKFLOWS_DIR/scripts/conflict-fix-result.sh"'
+
+  # A failed setup can't comment with its own token (it may have failed while
+  # minting it), and the caller grants this workflow only issues: read and
+  # pull-requests: read, so github.token can't write either. This job runs no
+  # session and mints its own token, like publish in review.yml.
+  report-setup-failure:
+    needs: [gate, fix]
+    if: always() && needs.fix.outputs.setup-outcome == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: agents
+      deployment: false
+    permissions: {}
+    steps:
+      - name: Mint the comment token
+        id: comment-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-pull-requests: write
+          permission-issues: write
+
+      - name: Comment on the PR
+        env:
+          GH_TOKEN: ${{ steps.comment-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ needs.gate.outputs.number }}
+          REASON: ${{ inputs.reason }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh pr comment "$NUMBER" -R "$REPO" --body "@soodoh agent setup failed before the fix session started, so nothing was pushed: $RUN_URL. Nothing retries a fix automatically. To run it again: \`gh workflow run agents.yml --ref main -f task=fix -f number=$NUMBER -f reason=$REASON\`." >/dev/null

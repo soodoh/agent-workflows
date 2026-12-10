@@ -80,6 +80,10 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    # Read by the release job, which reports a failed setup. Job outputs are
+    # evaluated when the job ends, including after a failure.
+    outputs:
+      setup-outcome: ${{ steps.setup.outcome }}
     steps:
       - name: Set up the agent
         id: setup
@@ -202,3 +206,16 @@ jobs:
           REPO: ${{ github.repository }}
           NUMBER: ${{ needs.gate.outputs.number }}
         run: gh issue edit "$NUMBER" -R "$REPO" --remove-label agent-working
+
+      # No session ran, so the PR check never reaches the no-PR miss count and
+      # the comment carries no NO_PR_MARKER. ready-for-agent stays, so the daily
+      # sweep retries the issue.
+      - name: Report a failed setup
+        if: needs.implement.outputs.setup-outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ needs.gate.outputs.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh issue comment "$NUMBER" -R "$REPO" --body "@soodoh agent setup failed before the session started, so no code was written: $RUN_URL. The issue keeps \`ready-for-agent\`, and the daily sweep will retry it." >/dev/null
