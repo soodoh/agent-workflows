@@ -13,7 +13,7 @@ PR by the agent App or Renovate ──> review ──> agent-review check run (s
 CI fails on an agent/* branch ──> ci-failure ──> fix (2 attempts) ──> ready-for-human
                                                  (skips PRs labelled ready-for-human or agent-waiting)
 issue closed / daily sweep ──> unblock ──> implement for issues with no open blockers
-                           └─> fix (rebase) for agent PRs that conflict with main
+                           └─> fix (rebase) for agent PRs that conflict with main ──> ready-for-human if it pushes nothing
                                (skips PRs labelled ready-for-human or agent-waiting)
 owner comments on an agent-waiting thread ──> respond ──> re-runs the waiting stage
 agent PR closed ──> pr-closed ──> issue closed (completed if merged, not planned if closed unmerged)
