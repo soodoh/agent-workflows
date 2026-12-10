@@ -1,0 +1,1 @@
+match: issue edit 1* -R soodoh/example --remove-label ready-for-human

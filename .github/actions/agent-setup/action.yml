@@ -2,8 +2,11 @@ name: Agent setup
 description: >-
   Prepare a runner for a Claude Code agent: mint a scoped Agent App token, join
   the tailnet, check the LLM proxy, lock the models down with managed settings,
-  set the bot's git identity, check the repo out and install its dependencies.
-  The proxy key is not exported; pass it to the Claude step as ANTHROPIC_API_KEY.
+  set the bot's git identity, check the repo out, install its dependencies, and
+  then take root (sudo and the rootful Docker daemon) away, so the session
+  can't read the runner's memory, and start rootless Docker for the session.
+  The proxy key is not exported; pass it to the Claude step as
+  ANTHROPIC_API_KEY. End the job with the revoke-token action.
 
 inputs:
   app-id:
@@ -64,7 +67,7 @@ inputs:
     description: Commits to fetch. 0 fetches all history and branches.
     default: "0"
   setup-command:
-    description: Command that installs the repo's dependencies after Bun is set up from package.json. "none" skips Bun and the command.
+    description: Command that installs the repo's dependencies after Bun is set up from package.json. A failure is retried once after 30s, so the command must be safe to run twice. "none" skips Bun and the command.
     default: bun install --frozen-lockfile
 
   pr:
@@ -105,7 +108,6 @@ runs:
   using: composite
   steps:
     - name: Check inputs
-      id: check
       shell: bash
       env:
         PERMS: >-
@@ -119,7 +121,6 @@ runs:
         APP_KEY: ${{ inputs.private-key }}
         PROXY_URL: ${{ inputs.proxy-base-url }}
         PROXY_KEY: ${{ inputs.proxy-api-key }}
-        EXTRA_REPOS: ${{ inputs.repositories }}
       run: |
         fail=0
         need() { if [[ -z "${!1}" ]]; then echo "::error::$2"; fail=1; fi; }
@@ -134,24 +135,26 @@ runs:
           fail=1
         fi
         [[ "$fail" == 0 ]] || exit 1
-        if [[ -n "$EXTRA_REPOS" ]]; then
-          echo "repositories=${GITHUB_REPOSITORY#*/},$EXTRA_REPOS" >>"$GITHUB_OUTPUT"
-        fi
 
+    # Minted in a run step, not with actions/create-github-app-token: that
+    # action's post step runs after the session and gets the private key again.
+    # This step holds the key only while it runs; nothing later does.
     - name: Mint the Agent App token
       id: token
-      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-      with:
-        client-id: ${{ inputs.app-id }}
-        private-key: ${{ inputs.private-key }}
-        repositories: ${{ steps.check.outputs.repositories }}
-        permission-contents: ${{ inputs.permission-contents }}
-        permission-issues: ${{ inputs.permission-issues }}
-        permission-pull-requests: ${{ inputs.permission-pull-requests }}
-        permission-actions: ${{ inputs.permission-actions }}
-        permission-workflows: ${{ inputs.permission-workflows }}
-        permission-checks: ${{ inputs.permission-checks }}
-        permission-statuses: ${{ inputs.permission-statuses }}
+      shell: bash
+      env:
+        APP_ID: ${{ inputs.app-id }}
+        APP_KEY: ${{ inputs.private-key }}
+        REPOSITORIES: ${{ inputs.repositories }}
+        PERMISSIONS: >-
+          contents=${{ inputs.permission-contents }}
+          issues=${{ inputs.permission-issues }}
+          pull-requests=${{ inputs.permission-pull-requests }}
+          actions=${{ inputs.permission-actions }}
+          workflows=${{ inputs.permission-workflows }}
+          checks=${{ inputs.permission-checks }}
+          statuses=${{ inputs.permission-statuses }}
+      run: '"$GITHUB_ACTION_PATH/../../../scripts/app-token.sh"'
 
     - name: Look up the bot identity
       id: identity
@@ -306,6 +309,33 @@ runs:
         # The script writes its outputs to $GITHUB_OUTPUT itself.
         "$GITHUB_ACTION_PATH/../../../scripts/pr-open.sh"
 
+    - name: Link the shared skills
+      shell: bash
+      run: |
+        # Serve this repo's vendored skills as user-level (personal) skills, for
+        # every caller. Claude Code ranks personal over project, so these
+        # override a consumer's own .claude/skills copy with the same name.
+        src="$AGENT_WORKFLOWS_DIR/.agents/skills"
+        dest="$HOME/.claude/skills"
+        mkdir -p "$dest"
+        linked=0
+        for dir in "$src"/*/; do
+          dir="${dir%/}"
+          name="$(basename "$dir")"
+          [[ -f "$dir/SKILL.md" ]] || continue
+          if [[ -e "$dest/$name" && ! -L "$dest/$name" ]]; then
+            echo "::warning::$dest/$name already exists and is not a link; left as is."
+            continue
+          fi
+          ln -sfn "$dir" "$dest/$name"
+          linked=$((linked + 1))
+        done
+        if [[ "$linked" == 0 ]]; then
+          echo "::error::Linked no skills from $src: no folder with a SKILL.md that isn't already a real folder in $dest."
+          exit 1
+        fi
+        echo "Linked $linked skills from $src into $dest"
+
     - name: Check out the repository
       if: inputs.checkout == 'true' && steps.pr-state.outputs.open != 'false'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -341,5 +371,28 @@ runs:
         SETUP_COMMAND: ${{ inputs.setup-command }}
         BUN_PATH: ${{ steps.setup-bun.outputs.bun-path }}
       run: |
-        bash -euo pipefail -c "$SETUP_COMMAND"
+        # One retry after a pause: a mirror or registry blip (apt, npm) shouldn't
+        # fail the whole job. A second failure fails the step. bun-path is
+        # written only after an install succeeds.
+        rc=0
+        bash -euo pipefail -c "$SETUP_COMMAND" || rc=$?
+        if [ "$rc" -ne 0 ]; then
+          echo "::warning title=Setup command failed::The setup command exited $rc; retrying once in 30s."
+          sleep 30
+          bash -euo pipefail -c "$SETUP_COMMAND"
+        fi
         echo "bun-path=$BUN_PATH" >>"$GITHUB_OUTPUT"
+
+    # After the managed settings and the setup command: root work belongs in
+    # the setup command. Installs the rootless Docker extras while root is
+    # still there, then fails the job if sudo or the rootful Docker socket
+    # still work.
+    - name: Drop root before the session
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/../../../scripts/drop-root.sh"'
+
+    # Last: the session's Docker. Warns and goes on without Docker if the
+    # daemon doesn't come up; never fails the job.
+    - name: Start rootless Docker for the session
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/../../../scripts/rootless-docker.sh"'

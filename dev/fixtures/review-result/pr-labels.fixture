@@ -1,0 +1,3 @@
+match: pr view 7 -R soodoh/example --json labels --jq *
+---
+{"labels": [{"name": "bug"}]}

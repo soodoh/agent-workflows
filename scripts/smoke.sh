@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Smoke checks for an agent runner, run from the consumer repo's checkout after
 # agent-setup. Results go to the step summary; any failure fails the step.
+# The skill checks test the user-level skills agent-setup links into
+# ~/.claude/skills, from an empty directory so a project copy can't stand in
+# for a missing link.
 #
 # Environment:
 #   ANTHROPIC_API_KEY   proxy key (ANTHROPIC_BASE_URL comes from agent-setup)
-#   MODEL_SKILL         a model-invocable project skill, e.g. codebase-design
+#   MODEL_SKILL         a model-invocable shared skill, e.g. codebase-design
 #   MANUAL_SKILL        a disable-model-invocation skill, e.g. wait-what
 #   MARKER              text from MANUAL_SKILL's body that shows it loaded
+#   DOCKER_HOST         rootless Docker socket that agent-setup exports
+#                       (rootless-docker.sh); unset fails the Docker checks
 set -uo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -21,16 +26,16 @@ summary ""
 summary "Claude Code $(claude --version 2>/dev/null | head -n 1), proxy $ANTHROPIC_BASE_URL"
 summary ""
 
-# 1. The project skills directory resolves. openstudy symlinks the whole
-#    .claude/skills directory; the other repos symlink each skill folder.
-if [[ -f ".claude/skills/$MODEL_SKILL/SKILL.md" && -f ".claude/skills/$MANUAL_SKILL/SKILL.md" ]]; then
-  how="per-skill links or real folders"
-  [[ -L .claude/skills ]] && how="the directory is a symlink to $(readlink .claude/skills)"
-  pass ".claude/skills resolves ($how)"
-else
-  fail ".claude/skills/$MODEL_SKILL or .claude/skills/$MANUAL_SKILL is missing; check the .agents/skills symlinks"
-fi
-if grep -q '^disable-model-invocation: true' ".claude/skills/$MANUAL_SKILL/SKILL.md" 2>/dev/null; then
+# 1. agent-setup linked the shared skills into the user-level skills directory.
+skills="$HOME/.claude/skills"
+for name in "$MODEL_SKILL" "$MANUAL_SKILL"; do
+  if [[ -f "$skills/$name/SKILL.md" ]]; then
+    pass "$skills/$name resolves (-> $(readlink "$skills/$name" || echo "a real folder"))"
+  else
+    fail "$skills/$name/SKILL.md is missing; agent-setup should link it from \$AGENT_WORKFLOWS_DIR/.agents/skills"
+  fi
+done
+if grep -q '^disable-model-invocation: true' "$skills/$MANUAL_SKILL/SKILL.md" 2>/dev/null; then
   pass "$MANUAL_SKILL has disable-model-invocation: true"
 else
   fail "$MANUAL_SKILL is not marked disable-model-invocation, so it doesn't test slash-only skills"
@@ -49,7 +54,10 @@ else
   fail "a model outside availableModels was not restricted; the managed settings are not enforced. Output: $blocked"
 fi
 
-# 4. The model-invocable skill is listed for the session.
+# 4. The model-invocable skill is listed for the session. Checks 4 and 5 run
+#    from an empty directory, so only user-level skills can satisfy them.
+empty="$(mktemp -d)"
+cd "$empty" || exit 1
 stream="$(mktemp)"
 claude -p "List the names of the skills you can invoke with the Skill tool, one per line, and nothing else." \
   --model claude-haiku-5-5 --max-turns 1 --output-format stream-json --verbose >"$stream" 2>&1
@@ -80,5 +88,48 @@ else
   fail "/$MANUAL_SKILL did not load (session ${session:-none}, transcript ${transcript:-missing})"
 fi
 
+# 6. The session has no root, so it can't read the runner worker's memory,
+#    which holds the job's secrets (agent-setup's drop-root.sh). It has
+#    rootless Docker instead (rootless-docker.sh): docker run and docker build
+#    work, the rootful socket doesn't, and rootlesskit stays the only way into
+#    a user namespace (unshare -Ur fails). The worker check below runs after
+#    the containers.
+if sudo -n true 2>/dev/null; then fail "sudo -n true succeeds"; else pass "sudo -n true fails"; fi
+if timeout 20 docker -H "$ROOTFUL_DOCKER_SOCKET" ps >/dev/null 2>&1; then
+  fail "docker ps on the rootful socket succeeds"
+else
+  pass "docker ps on the rootful socket fails"
+fi
+if unshare -Ur true 2>/dev/null; then fail "unshare -Ur succeeds"; else pass "unshare -Ur fails"; fi
+# busybox 1.37.0, pinned by its multi-arch index digest.
+image="busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+if [[ -z "${DOCKER_HOST:-}" ]]; then
+  fail "DOCKER_HOST is not set; rootless Docker did not start (see the agent-setup step log)"
+else
+  if timeout 180 docker run --rm "$image" true >/dev/null 2>&1; then
+    pass "docker run works on rootless Docker ($DOCKER_HOST)"
+  else
+    fail "docker run fails on rootless Docker ($DOCKER_HOST)"
+  fi
+  if printf 'FROM %s\nRUN true\n' "$image" | timeout 180 docker build -q - >/dev/null 2>&1; then
+    pass "docker build works on rootless Docker"
+  else
+    fail "docker build fails on rootless Docker"
+  fi
+fi
+worker="$(pgrep -f 'Runner.Worker' | head -n 1)"
+if [[ -z "$worker" ]]; then
+  fail "no Runner.Worker process found"
+# Opening mem is the access check (reading offset 0 always fails: it is
+# unmapped). What it tests is kernel.yama.ptrace_scope >= 1, which keeps the
+# session out of its ancestor's memory; drop-root.sh makes sure of that, and
+# root (sudo or the rootful Docker daemon) is what could get around it.
+elif (exec 3<"/proc/$worker/mem") 2>/dev/null; then
+  fail "the runner worker's memory (/proc/$worker/mem) is readable"
+else
+  pass "the runner worker's memory is not readable"
+fi
+
 rm -f "$stream" "$stream2"
+cd / && rm -rf "$empty"
 exit "$failed"

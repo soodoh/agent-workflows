@@ -20,6 +20,7 @@ jobs:
     env:
       ACTIONLINT_VERSION: 1.7.12 # renovate: datasource=github-releases depName=rhysd/actionlint
       ZIZMOR_VERSION: 1.33.1 # renovate: datasource=pypi depName=zizmor
+      YQ_VERSION: 4.54.3 # renovate: datasource=github-releases depName=mikefarah/yq
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,6 +34,14 @@ jobs:
           curl -fsSL "$base/actionlint_${ACTIONLINT_VERSION}_checksums.txt" | grep " $tarball\$" | sha256sum -c -
           tar xzf "$tarball" actionlint
           sudo mv actionlint /usr/local/bin/
+
+      - name: Install yq
+        # The prompt-path check in dev/test.sh reads workflow YAML with it.
+        run: |
+          base="https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}"
+          curl -fsSLo yq_linux_amd64 "$base/yq_linux_amd64"
+          curl -fsSL "$base/checksums-bsd" | sed -n 's/^SHA256 (yq_linux_amd64) = \(.*\)$/\1  yq_linux_amd64/p' | sha256sum -c -
+          sudo install -m 0755 yq_linux_amd64 /usr/local/bin/yq
 
       - name: shellcheck
         run: shellcheck --version && dev/lint.sh shellcheck
@@ -51,3 +60,76 @@ jobs:
       - name: test
         # Offline regression tests for the guard scripts, against dev/stub-gh.
         run: dev/test.sh
+
+  skills:
+    name: skills drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SKILLS_VERSION: 1.10.1 # renovate: datasource=npm depName=skills
+      DISABLE_TELEMETRY: "1"
+      DO_NOT_TRACK: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare .agents/skills with skills-lock.json
+        # Restore the pinned commits into an empty directory and diff. diff -r
+        # also reports a skill folder the lock doesn't list.
+        run: |
+          restored="$(mktemp -d)"
+          cp skills-lock.json "$restored/"
+          (cd "$restored" && npx -y "skills@${SKILLS_VERSION}" install --frozen-lockfile -y)
+          if ! diff -r "$restored/.agents/skills" .agents/skills; then
+            echo "::error::.agents/skills differs from what skills-lock.json restores. Don't edit vendored skills; update them with npx skills@${SKILLS_VERSION} update -p -y (or wait for the weekly skills-sync PR)."
+            exit 1
+          fi
+          echo "All $(jq '.skills | length' skills-lock.json) skills match skills-lock.json."
+
+  test-macos:
+    name: test (macOS bash 3.2)
+    # The owner runs dev/test.sh on a Mac, where /bin/bash is 3.2. This job
+    # keeps the scripts and tests bash 3.2 safe; the other checks stay in lint.
+    runs-on: macos-latest
+    # The job runs in 1-2 minutes; the rest of this limit is for waiting for a
+    # runner. Three runs with a 15-minute limit were cancelled after exactly
+    # 15 minutes with no runner and no steps, so the wait seems to count
+    # against the limit. Observed waits come in steps of about 5 minutes,
+    # which fits GitHub retrying runner acquisition about every 5 minutes
+    # (see #263; both are inferred from run data, not from GitHub docs). The
+    # install and test steps have their own, shorter limits to cut off a hang.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that bash is 3.x
+        # The scripts run through #!/usr/bin/env bash, so the bash first on PATH
+        # is the one under test. A runner image with Homebrew bash first would
+        # silently test the wrong shell.
+        run: |
+          major="$(bash -c 'echo "${BASH_VERSINFO[0]}"')"
+          if [[ "$major" != 3 ]]; then
+            echo "::error::bash on PATH is major version $major ($(command -v bash)), not 3; this job must test macOS's bash 3.2."
+            exit 1
+          fi
+          bash --version | head -1
+
+      - name: Install coreutils
+        # dev/test.sh needs timeout or gtimeout, and macOS has neither.
+        run: brew install coreutils
+        timeout-minutes: 10
+
+      - name: Show the tools
+        # dev/test.sh gets yq from dev/yq-path.sh, which uses the image's yq
+        # when it matches YQ_VERSION and downloads the pinned one otherwise.
+        run: |
+          command -v jq gtimeout
+          jq --version
+          if command -v yq; then yq --version; else echo "no yq on PATH; dev/yq-path.sh installs the pinned one"; fi
+
+      - name: test
+        run: dev/test.sh
+        timeout-minutes: 10

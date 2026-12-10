@@ -1,0 +1,3 @@
+match: pr view 7 -R soodoh/example --json mergeable,mergeStateStatus,headRefOid,baseRefName,isDraft,labels,autoMergeRequest,statusCheckRollup
+---
+{"mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY", "headRefOid": "abc123", "baseRefName": "main", "isDraft": false, "labels": [{"name": "bug"}], "autoMergeRequest": null, "statusCheckRollup": []}

@@ -1,8 +1,9 @@
 name: smoke
 
 # Check the whole agent path in a consumer repo without touching issues or PRs:
-# App token, tailnet, proxy, model lock, project skills, and one run through
-# claude-code-action. Results go to the step summary.
+# App token, tailnet, proxy, model lock, the shared skills agent-setup links
+# into ~/.claude/skills, no root, rootless Docker, one slash-command run through
+# claude-code-action, and the token's revocation. Results go to the step summary.
 
 on:
   workflow_call:
@@ -12,7 +13,7 @@ on:
         type: string
         default: ""
       model-skill:
-        description: A project skill the model may invoke; it must be listed.
+        description: A shared skill the model may invoke; it must be listed.
         type: string
         default: codebase-design
       manual-skill:
@@ -101,10 +102,13 @@ jobs:
           allowed_bots: ${{ steps.setup.outputs.app-slug }}
           classify_inline_comments: "false"
           path_to_bun_executable: ${{ steps.setup.outputs.bun-path }}
-          prompt: Reply with exactly OK and nothing else. Don't use any tools.
+          # A slash-only skill, so the run shows action sessions load skills by slash command.
+          prompt: /${{ inputs.manual-skill }}
+          # Headroom over the 1-2 turns the skill needs: in a consumer checkout the
+          # session reads more project context, and 4-5 turns made the action fail.
           claude_args: >-
             --model claude-haiku-5-5
-            --max-turns 2
+            --max-turns 8
             --permission-mode bypassPermissions
             --append-system-prompt-file ${{ steps.setup.outputs.prompt-file }}
 
@@ -113,14 +117,45 @@ jobs:
         env:
           OUTCOME: ${{ steps.action.outcome }}
           EXECUTION_FILE: ${{ steps.action.outputs.execution_file }}
+          MANUAL_SKILL: ${{ inputs.manual-skill }}
+          MARKER: ${{ inputs.manual-skill-marker }}
         run: |
+          # The execution file holds the streamed messages, which don't include
+          # the expanded skill body; the session transcript does (as in smoke.sh).
           result=""
+          loaded=false
           if [[ -n "$EXECUTION_FILE" && -f "$EXECUTION_FILE" ]]; then
             result="$(jq -r '[.[] | select(.type == "result")] | last | .result // ""' "$EXECUTION_FILE" | head -c 200)"
+            session="$(jq -r '[.[] | select(.type == "system" and .subtype == "init")] | first | .session_id // ""' "$EXECUTION_FILE")"
+            transcript=""
+            [[ -z "$session" ]] || transcript="$(find "$HOME/.claude/projects" -name "$session.jsonl" 2>/dev/null | head -n 1)"
+            if [[ -n "$transcript" ]] &&
+              grep -qF "<command-name>/$MANUAL_SKILL</command-name>" "$transcript" &&
+              grep -qF "$MARKER" "$transcript"; then
+              loaded=true
+            fi
           fi
-          if [[ "$OUTCOME" == "success" && "$result" == *OK* ]]; then
-            echo "- PASS: claude-code-action replied through the proxy" >>"$GITHUB_STEP_SUMMARY"
+          if [[ "$OUTCOME" == "success" && -n "$result" && "$loaded" == true ]]; then
+            echo "- PASS: claude-code-action loaded /$MANUAL_SKILL and replied through the proxy" >>"$GITHUB_STEP_SUMMARY"
           else
-            echo "- FAIL: claude-code-action ($OUTCOME) replied: ${result:-nothing}" >>"$GITHUB_STEP_SUMMARY"
+            echo "- FAIL: claude-code-action ($OUTCOME, /$MANUAL_SKILL body loaded: $loaded) replied: ${result:-nothing}" >>"$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+
+      - name: Revoke the App token
+        if: always()
+        uses: soodoh/agent-workflows/.github/actions/revoke-token@main
+        with:
+          token: ${{ steps.setup.outputs.token }}
+
+      - name: Check that the token is revoked
+        if: always() && steps.setup.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.setup.outputs.token }}
+        run: |
+          err="$(gh api /installation/repositories 2>&1 >/dev/null)" || true
+          if [[ "$err" != *"HTTP 401"* ]]; then
+            echo "- FAIL: the App token did not return 401 after the revoke step: ${err:-it still works}" >>"$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "- PASS: the App token returns 401 after the revoke step" >>"$GITHUB_STEP_SUMMARY"

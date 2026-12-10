@@ -1,0 +1,6 @@
+match: api --paginate repos/soodoh/example/issues/7/comments?per_page=100 --jq *
+---
+[
+ {"user": {"login": "soodoh-agent[bot]"}, "body": "@soodoh agent setup failed before the fix session started: https://example.test/run/1\n<!-- agent:setup-failure -->"},
+ {"user": {"login": "soodoh-agent[bot]"}, "body": "## Run notes\nSetup passed and the fix is pushed."}
+]

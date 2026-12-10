@@ -1,0 +1,5 @@
+match: api repos/soodoh/example/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs?check_name=agent-review&filter=all&per_page=100 --jq *
+exit: 1
+stderr: gh: Resource not accessible by integration (HTTP 403)
+---
+{"message":"Resource not accessible by integration"}

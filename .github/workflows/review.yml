@@ -3,7 +3,8 @@ name: review
 # Review an agent or Renovate PR from its diff only, post the findings, and set
 # the required agent-review check run on the head commit. Runs on
 # pull_request_target so it can use the agents environment; it never installs
-# or runs the PR's code.
+# or runs the PR's code. A head that only merges the base into a commit that
+# passed keeps that pass without a new review (the carry jobs).
 
 on:
   workflow_call:
@@ -89,9 +90,72 @@ jobs:
             -f 'output[title]=Owner PR' \
             -f 'output[summary]=Opened by the owner, so the agent does not review it.' >/dev/null
 
-  review:
+  # A head that only merges the base into a commit that passed review (as `gh pr
+  # update-branch` does) keeps that pass when the PR's own diff is unchanged.
+  # This job compares git history only: no secrets, no credentials in the
+  # checkout, and nothing from the PR runs. carry-review.sh lists the conditions.
+  carry:
     needs: gate
     if: needs.gate.outputs.ok == 'true' && needs.gate.outputs.kind != 'owner'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      carry: ${{ steps.compare.outputs.carry }}
+      from: ${{ steps.compare.outputs.from }}
+    steps:
+      - uses: soodoh/agent-workflows/.github/actions/tools@main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare the PR's own diff with its first parent's
+        id: compare
+        env:
+          HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
+          BASE_REF: ${{ needs.gate.outputs.base_ref }}
+        run: carry-review.sh compare
+
+  # Checks that the first parent's agent-review from the App passed, then posts
+  # the carried check on the new head. The review job runs unless this succeeds.
+  carry-pass:
+    needs: [gate, carry]
+    if: needs.carry.outputs.carry == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: agents
+      deployment: false
+    permissions: {}
+    outputs:
+      carried: ${{ steps.publish.outputs.carry }}
+    steps:
+      - uses: soodoh/agent-workflows/.github/actions/tools@main
+      - name: Mint the check token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-checks: write
+      - name: Carry agent-review over to the new head
+        id: publish
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
+          FROM: ${{ needs.carry.outputs.from }}
+        run: carry-review.sh publish
+
+  review:
+    needs: [gate, carry, carry-pass]
+    # !cancelled(): run the full review when carry or carry-pass failed or was skipped.
+    if: >-
+      !cancelled() &&
+      needs.gate.outputs.ok == 'true' && needs.gate.outputs.kind != 'owner' &&
+      needs.carry-pass.outputs.carried != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment:
@@ -186,6 +250,13 @@ jobs:
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: '"$AGENT_WORKFLOWS_DIR/scripts/session-summary.sh"'
+
+      # Last step: the token is useless once the job ends.
+      - name: Revoke the App token
+        if: always()
+        uses: soodoh/agent-workflows/.github/actions/revoke-token@main
+        with:
+          token: ${{ steps.setup.outputs.token }}
 
   # Publishing runs in its own job so nothing the session wrote to $GITHUB_ENV,
   # $GITHUB_PATH or the runner's files reaches the write token. It runs whenever

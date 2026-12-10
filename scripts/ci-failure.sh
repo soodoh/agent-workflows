@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# React to a failed CI run on an agent/* branch: dispatch fix, at most
-# MAX_ATTEMPTS times per PR, then hand the PR to the owner.
+# React to a failed CI run on an agent/<issue-number>-<slug> branch: dispatch
+# fix, at most MAX_ATTEMPTS times per PR, then hand the PR to the owner. A
+# failure on any other agent/* branch is skipped with a notice (no `action=`
+# line, no comment, no dispatch): no fix agent runs on a branch with no issue.
 #
 # Attempts are tracked as marker comments (<!-- agent:ci-fix -->) that the
 # Agent App posts on the PR after each successful dispatch, so the count
@@ -22,6 +24,12 @@ MAX_ATTEMPTS="${MAX_ATTEMPTS:-2}"
 RUN_URL="${RUN_URL:-}"
 
 [[ "$HEAD_BRANCH" == agent/* ]] || { notice "$HEAD_BRANCH is not an agent branch"; exit 0; }
+# No marker, attempt count, fix or escalation for a branch without an issue
+# number: the failing check stays on the PR for the owner.
+is_issue_branch "$HEAD_BRANCH" || {
+  notice "$HEAD_BRANCH is not an agent/<issue-number>-<slug> branch; no fix agent runs on it"
+  exit 0
+}
 
 pr="${PR:-}"
 if [[ -z "$pr" ]]; then

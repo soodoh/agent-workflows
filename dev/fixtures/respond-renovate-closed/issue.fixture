@@ -1,0 +1,3 @@
+match: api repos/soodoh/example/issues/7
+---
+{"number": 7, "state": "closed", "title": "chore(deps): update dependency jsdom to v31", "pull_request": {"url": "https://api.github.com/repos/soodoh/example/pulls/7"}, "user": {"login": "renovate[bot]"}, "body": "Bumps jsdom", "labels": [{"name": "agent-waiting"}, {"name": "ready-for-human"}]}

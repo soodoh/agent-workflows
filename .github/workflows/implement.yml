@@ -80,6 +80,12 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    # Read by the check-pr job, and by the release job, which reports a failed
+    # setup. Job outputs are evaluated when the job ends, including after a
+    # failure or cancellation.
+    outputs:
+      setup-outcome: ${{ steps.setup.outcome }}
+      session-outcome: ${{ steps.claude.outcome }}
     steps:
       - name: Set up the agent
         id: setup
@@ -146,14 +152,54 @@ jobs:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: '"$AGENT_WORKFLOWS_DIR/scripts/session-summary.sh"'
 
+      # Last step: the token is useless once the job ends.
+      - name: Revoke the App token
+        if: always()
+        uses: soodoh/agent-workflows/.github/actions/revoke-token@main
+        with:
+          token: ${{ steps.setup.outputs.token }}
+
+  # Runs in its own job with a freshly minted token: the setup token expires
+  # an hour after it is minted, and a session can run longer than that. It runs
+  # whenever the implement job's setup succeeded, whatever the session's outcome.
+  check-pr:
+    needs: [gate, implement]
+    if: always() && needs.implement.outputs.setup-outcome == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: agents
+      deployment: false
+    permissions: {}
+    # always() on each step: check the PR even while the run is being cancelled.
+    steps:
+      - uses: soodoh/agent-workflows/.github/actions/tools@main
+        if: always()
+
+      - name: Mint the check token
+        id: check-token
+        if: always()
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          # The job's last step revokes the token (#114), so the post step's
+          # second revoke would only fail and warn.
+          skip-token-revoke: true # zizmor: ignore[github-app] -- revoked by the revoke-token step
+          # contents: turning auto-merge on or off; disabling it failed while
+          # the token had contents: read (#110).
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
       - name: Check the PR and auto-merge
-        if: always() && steps.setup.outcome == 'success'
+        if: always() && steps.check-token.outcome == 'success'
         env:
-          GH_TOKEN: ${{ steps.setup.outputs.token }}
+          GH_TOKEN: ${{ steps.check-token.outputs.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ needs.gate.outputs.number }}
           BRANCH: ${{ needs.gate.outputs.branch }}
-          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
+          CLAUDE_OUTCOME: ${{ needs.implement.outputs.session-outcome }}
           AUTO_MERGE: ${{ inputs.auto-merge }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -188,8 +234,17 @@ jobs:
           @soodoh the implement run ended ($CLAUDE_OUTCOME) without a PR for \`$BRANCH\`: $RUN_URL. $next" >/dev/null
           echo "::warning::No PR was opened for #$NUMBER (run $misses)."
 
+      # Last step: the token is useless once the job ends.
+      - name: Revoke the check token
+        if: always()
+        uses: soodoh/agent-workflows/.github/actions/revoke-token@main
+        with:
+          token: ${{ steps.check-token.outputs.token }}
+
+  # Waits for check-pr, so the issue never loses agent-working before the
+  # no-PR check has labelled it.
   release:
-    needs: [gate, implement]
+    needs: [gate, implement, check-pr]
     if: always() && needs.gate.outputs.ok == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -202,3 +257,19 @@ jobs:
           REPO: ${{ github.repository }}
           NUMBER: ${{ needs.gate.outputs.number }}
         run: gh issue edit "$NUMBER" -R "$REPO" --remove-label agent-working
+
+      # No session ran, so the PR check never reaches the no-PR miss count and
+      # the comment carries no NO_PR_MARKER. ready-for-agent stays, so the daily
+      # sweep retries the issue. The script pings once per failure streak.
+      - uses: soodoh/agent-workflows/.github/actions/tools@main
+        if: always() && needs.implement.outputs.setup-outcome == 'failure'
+
+      - name: Report a failed setup
+        if: always() && needs.implement.outputs.setup-outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ needs.gate.outputs.number }}
+          KIND: implement
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: report-setup-failure.sh

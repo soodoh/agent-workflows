@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Regression tests for the guard scripts, run offline against dev/stub-gh.
+# Regression tests for the guard scripts, run offline against dev/stub-gh, and
+# the check of the repo's own prompt text (dev/check-prompt-paths.sh, which
+# installs a pinned yq into the cache on first use, via dev/yq-path.sh).
 #
 # Each case is a function named t_<name>. It runs in a subshell with a fresh
 # temp dir ($CASE_DIR) and gh log. A passing case prints `ok` and its name; a
@@ -37,6 +39,9 @@ else
   echo "dev/test.sh needs timeout or gtimeout (on macOS: brew install coreutils)" >&2
   exit 1
 fi
+# run sets HOME to the case's temp dir, so pass the real cache root through or
+# dev/yq-path.sh would download yq again in every case.
+CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 # Remove the current case's temp dir if the run is interrupted.
 trap '[[ -z "${CASE_DIR:-}" ]] || rm -rf "$CASE_DIR"' EXIT
 
@@ -48,16 +53,18 @@ fixtures() {
 }
 
 # run SCRIPT [NAME=VALUE...]: run SCRIPT with only these variables (plus PATH,
-# HOME, RUNNER_TEMP, GITHUB_STEP_SUMMARY and the stub's), with stdin from
+# HOME, XDG_CACHE_HOME, RUNNER_TEMP, GITHUB_STEP_SUMMARY and the stub's), with stdin from
 # /dev/null and a 60s timeout on the script run. Sets $status, and writes
-# $CASE_DIR/stdout and $CASE_DIR/stderr.
+# $CASE_DIR/stdout and $CASE_DIR/stderr. A case sets script_args=(ARG...) first
+# for a script that takes positional arguments, such as gate.sh.
+script_args=()
 run() {
   local script="$1"
   shift
-  env -i PATH="$CASE_DIR/bin:$PATH" HOME="$CASE_DIR" RUNNER_TEMP="$CASE_DIR/runner" \
+  env -i PATH="$CASE_DIR/bin:$PATH" HOME="$CASE_DIR" XDG_CACHE_HOME="$CACHE_HOME" RUNNER_TEMP="$CASE_DIR/runner" \
     GITHUB_STEP_SUMMARY="$CASE_DIR/summary" \
     STUB_GH_FIXTURES="${STUB_GH_FIXTURES:-}" STUB_GH_LOG="$CASE_DIR/gh.log" "$@" \
-    "${timeout[@]}" "$ROOT/$script" </dev/null >"$CASE_DIR/stdout" 2>"$CASE_DIR/stderr"
+    "${timeout[@]}" "$ROOT/$script" ${script_args[@]+"${script_args[@]}"} </dev/null >"$CASE_DIR/stdout" 2>"$CASE_DIR/stderr"
   status=$?
 }
 
@@ -95,6 +102,10 @@ expect_status() {
 # expect_output PATTERN: a line of stdout (e.g. key=value) matches.
 expect_output() {
   has_line "$CASE_DIR/stdout" "$1" || fail "no stdout line matches: $1"
+}
+
+expect_no_output() {
+  if has_line "$CASE_DIR/stdout" "$1"; then fail "unexpected stdout line: $1"; fi
 }
 
 # expect_stderr PATTERN / expect_no_stderr PATTERN: a line of the script's
@@ -302,7 +313,7 @@ t_review_protected_path_needs_human() {
   expect_status 0
   expect_output 'https://github.com/soodoh/example/runs/1'
   expect_call 'api -X POST repos/soodoh/example/check-runs --input - --jq .html_url <<< *"conclusion": "failure"*"title": "Needs a human decision"*.github/workflows/ci.yml*'
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review needs a human decision*'
 }
 
@@ -332,7 +343,7 @@ t_escalate_disables_auto_merge() {
   run scripts/review-result.sh "${review_env[@]}" VERDICT=human
   expect_status 0
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
   expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
   expect_call 'pr merge 7 -R soodoh/example --disable-auto'
   expect_call 'issue edit 12 -R soodoh/example --add-label ready-for-human --remove-label ready-for-agent'
@@ -367,12 +378,78 @@ t_escalate_continues_when_disable_auto_fails() {
   run scripts/review-result.sh "${review_env[@]}" VERDICT=human
   expect_status 0
   expect_call 'pr merge 7 -R soodoh/example --disable-auto'
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
   expect_call 'issue edit 12 -R soodoh/example --add-label ready-for-human --remove-label ready-for-agent'
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
   expect_stderr '::warning::could not turn off auto-merge on #7: GraphQL: Resource not accessible by integration (disablePullRequestAutoMerge)'
   has_line "$CASE_DIR/summary" '- Auto-merge may still be on for soodoh/example#7: turning it off failed (GraphQL: Resource not accessible by integration (disablePullRequestAutoMerge))' ||
     fail "failed --disable-auto not reported in the step summary"
+}
+
+# #63: escalate adds agent-waiting on a Renovate PR too, so the owner's reply
+# reaches respond, and the comment says what a reply does.
+t_escalate_renovate_pr_gets_agent_waiting() {
+  fixtures escalate-renovate-author review-result
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=human PROTECTED_PATHS=
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *Reply on this PR to have an agent upgrade issue filed*'
+}
+
+# #63: a passing Renovate review that the protected-paths check turns into
+# human is for merging, not replying: only ready-for-human, no reply path.
+t_escalate_renovate_protected_path_override_gets_only_ready_for_human() {
+  fixtures escalate-renovate-author review-protected-path review-result
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=pass
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_no_call '*Reply on this PR*'
+}
+
+# #63: a PR by anyone else gets only ready-for-human.
+t_escalate_other_pr_gets_only_ready_for_human() {
+  fixtures escalate-other-author review-result
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=human PROTECTED_PATHS=
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_no_call '*Reply on this PR*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
+}
+
+# #54: when the PR's author can't be read, escalate adds only ready-for-human
+# and warns, rather than guessing that it is an agent or Renovate PR.
+t_escalate_unreadable_author_gets_only_ready_for_human() {
+  fixtures escalate-author-unreadable review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_stderr '*could not read the author of #7*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
+}
+
+# #183: escalate adds agent-waiting only on an agent/* branch. The owner's reply
+# on an App PR with agent-waiting dispatches fix, which the gate refuses off
+# agent/*, so an App PR on another branch gets only ready-for-human.
+t_escalate_app_pr_off_an_agent_branch_gets_only_ready_for_human() {
+  fixtures review-head-off-agent review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
+}
+
+# #72, #217: the same holds for an agent/* branch with no issue number.
+t_escalate_app_pr_on_a_non_issue_agent_branch_gets_only_ready_for_human() {
+  fixtures review-head-non-issue-agent review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
 }
 
 ## review rounds and BODY_FILE (scripts/review-result.sh, review_failures in scripts/lib/common.sh)
@@ -385,6 +462,7 @@ t_review_changes_below_max_rounds_dispatches_fix() {
   run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
   expect_status 0
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*"title": "Changes requested by agent review"*'
+  expect_call 'pr view 7 -R soodoh/example --json labels --jq *'
   expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
   has_line "$CASE_DIR/summary" 'Dispatched fix (round 2 of 2).' || fail "round not reported in the step summary"
   has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 1.' ||
@@ -403,9 +481,93 @@ t_review_changes_at_max_rounds_escalates() {
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*"title": "Changes requested by agent review"*'
   has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 2.' ||
     fail "earlier rounds not reported in the step summary"
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review still requests changes after 2 fix rounds: Looks good'
   expect_no_call 'workflow run *'
+}
+
+# #183: fix only runs on agent/* branches, so a changes round below MAX_ROUNDS on
+# an agent PR whose head is another branch goes to the owner, not to a fix the
+# gate would refuse. The message names the branch.
+t_review_changes_on_a_non_agent_branch_escalates_instead_of_dispatching_fix() {
+  fixtures review-head-off-agent review-rounds-below-max review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
+  expect_call 'pr view 7 -R soodoh/example --json headRefName --jq *'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review requested changes on this PR, which is on skills-sync; fix only runs on issue branches (agent/<issue-number>-<slug>): Looks good'
+  expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
+  expect_no_call 'workflow run *'
+}
+
+# #72: an agent/* branch with no issue number is refused by the fix gate too, so
+# a changes round on it goes to the owner, with no agent-waiting (the owner's
+# reply would dispatch a fix the gate refuses).
+t_review_changes_on_a_non_issue_agent_branch_escalates_instead_of_dispatching_fix() {
+  fixtures review-head-non-issue-agent review-rounds-below-max review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review requested changes on this PR, which is on agent/skills-sync; fix only runs on issue branches (agent/<issue-number>-<slug>): Looks good'
+  expect_no_call 'workflow run *'
+}
+
+# The head branch is read only when it can change the outcome: not at MAX_ROUNDS
+# (escalates either way) and not for pass, human or error.
+t_review_head_branch_is_read_only_for_a_changes_round_below_max() {
+  fixtures review-rounds-at-max review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes MAX_ROUNDS=2
+  expect_status 0
+  expect_no_call 'pr view 7 -R soodoh/example --json headRefName*'
+}
+
+t_review_head_branch_is_not_read_for_a_human_verdict() {
+  fixtures review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_no_call 'pr view 7 -R soodoh/example --json headRefName*'
+}
+
+# If the head branch can't be read, warn and dispatch fix anyway; the gate still guards it.
+t_review_unreadable_head_branch_warns_and_dispatches_fix() {
+  fixtures review-head-unreadable review-dispatch-fix review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  expect_stderr '::warning::could not read the head branch of PR #7; dispatching fix without checking it is an issue branch'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr comment *'
+}
+
+# #54: only App failures titled "Changes requested by agent review" that
+# completed after the owner's latest comment count. The owner's latest comment,
+# as "Soodoh" (the match ignores case), is at 03:00: the 01:00 changes round predates it, and neither "Needs a
+# human decision" run counts, so only the 04:00 round is left and fix runs.
+t_review_rounds_reset_at_the_owner_reply() {
+  fixtures review-rounds-owner-reply review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes MAX_ROUNDS=2 AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 1.' ||
+    fail "earlier rounds not reported in the step summary"
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr comment *'
+}
+
+# #54: the owner commented after both "changes" rounds, so neither counts and
+# this is round 1 of 2 again.
+t_review_rounds_none_count_after_the_owner_reply() {
+  fixtures review-rounds-owner-after-all review-rounds-at-max review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes MAX_ROUNDS=2 AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 0.' ||
+    fail "earlier rounds not reported in the step summary"
+  has_line "$CASE_DIR/summary" 'Dispatched fix (round 1 of 2).' || fail "round not reported in the step summary"
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
+  expect_no_call 'pr edit *'
 }
 
 t_review_body_file_is_posted_as_a_comment() {
@@ -443,7 +605,7 @@ EOF
   expect_call 'issue create -R soodoh/example --label needs-triage --title Parser drops the last token --body-file * <<< Found by the agent review of #7 at commit abc123: https://github.com/soodoh/example/pull/7#issuecomment-1\n\nSteps to reproduce.'
   expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *### Follow-ups*- Filed: https://github.com/soodoh/example/issues/21*- Already open: https://github.com/soodoh/example/issues/5*'
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
 }
 
 t_review_follow_ups_filed_on_pass() {
@@ -467,7 +629,7 @@ t_review_follow_ups_held_on_a_fix_round() {
   expect_no_call 'issue list *'
   expect_no_call 'issue create *'
   expect_no_call 'api -X PATCH *'
-  expect_stderr '::notice::not filing review follow-ups on a changes round that dispatches fix*'
+  expect_stderr '::notice::not filing review follow-ups on a changes round below the limit of 2*'
   expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
 }
@@ -481,7 +643,23 @@ t_review_follow_ups_filed_when_changes_escalates() {
   expect_status 0
   expect_call_count 1 'issue create *'
   expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *- Filed: *'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
+  expect_no_call 'workflow run *'
+}
+
+# A changes round below MAX_ROUNDS on a non-agent/* head escalates, so it is
+# terminal and files, as the escalation at MAX_ROUNDS does.
+t_review_follow_ups_filed_when_changes_escalates_off_an_agent_branch() {
+  write_review_files
+  printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-head-off-agent review-dispatch-fix review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml "${follow_up_env[@]}"
+  expect_status 0
+  expect_call_count 1 'issue create *'
+  expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *- Filed: *'
   expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *skills-sync*'
   expect_no_call 'workflow run *'
 }
 
@@ -543,7 +721,7 @@ t_review_follow_ups_failure_does_not_stop_the_check_run() {
   expect_stderr '::warning::could not file follow-up 1; it stays in the review comment'
   expect_no_call 'api -X PATCH *'
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
 }
 
 ## scripts/pr-closed.sh
@@ -611,6 +789,244 @@ t_pr_closed_unmerged_closes_issue_not_planned() {
   expect_call 'issue close 12 -R soodoh/example --reason not planned --comment PR #9 was closed without merging*'
 }
 
+## scripts/respond.sh on an escalated agent PR (#54)
+
+respond_env=(REPO=soodoh/example NUMBER=7 COMMENTER=soodoh AGENT_DISPATCH_WORKFLOW=agents.yml)
+
+t_respond_agent_pr_resumes_and_turns_auto_merge_on() {
+  fixtures respond-agent-pr
+  run scripts/respond.sh "${respond_env[@]}" AUTO_MERGE=true
+  expect_status 0
+  expect_output 'stage=fix'
+  expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human'
+  expect_call 'issue edit 12 -R soodoh/example --remove-label ready-for-human'
+  expect_call 'issue edit 13 -R soodoh/example --remove-label ready-for-human'
+  expect_call 'pr merge 7 -R soodoh/example --auto --squash'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=owner'
+}
+
+t_respond_agent_pr_leaves_auto_merge_off() {
+  fixtures respond-agent-pr
+  run scripts/respond.sh "${respond_env[@]}" AUTO_MERGE=false
+  expect_status 0
+  expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human'
+  expect_no_call 'pr merge *'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=owner'
+}
+
+t_respond_dry_run_only_reads() {
+  fixtures respond-agent-pr
+  run scripts/respond.sh "${respond_env[@]}" AUTO_MERGE=true DRY_RUN=1
+  expect_status 0
+  expect_output 'stage=fix'
+  expect_call_count 1 '*'
+  expect_call 'api repos/soodoh/example/issues/7'
+}
+
+## scripts/respond.sh on an escalated Renovate PR (#63)
+
+renovate_issue_body='Renovate PR: https://github.com/soodoh/example/pull/7\n\nThe bump and the migration happen together on an agent branch: implement bumps the dependency itself, and Renovate then closes its own PR. Do not push to the Renovate branch.\n\nThe owner replied on the Renovate PR after agent review escalated it. Their reply, quoted below, is the decision: upgrade the dependency as it says.\n\n### Decision\n\n'
+
+t_respond_renovate_pr_files_the_upgrade_issue() {
+  fixtures respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99
+  expect_status 0
+  expect_output 'stage=upgrade-issue'
+  expect_call "issue create -R soodoh/example --title Upgrade jsdom to v31 --body-file * --label enhancement --label ready-for-agent <<< ${renovate_issue_body}> Go ahead, but keep the old option.\n> \n> ## Out of Scope\n> the docs\n> \n> \`\`\`\n> ## Non-Goals\n> \`\`\`"
+  expect_call_count 1 'issue create *'
+  expect_call_count 1 'api graphql *'
+  expect_no_call 'api repos/soodoh/example/issues/comments/*'
+  expect_call 'pr comment 7 -R soodoh/example --body Your reply is filed as https://github.com/soodoh/example/issues/20 *'
+  expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human'
+  expect_no_call 'workflow run *'
+  expect_no_call 'pr merge *'
+  expect_no_call 'pr edit *'
+  expect_no_call 'api -X *'
+  has_line "$CASE_DIR/summary" 'Owner replied on #7; filed upgrade issue https://github.com/soodoh/example/issues/20.' ||
+    fail "filing not reported in the step summary"
+}
+
+# Without COMMENT_ID (a manual run) the owner's latest comment is the decision. A
+# comment by a deleted account (a null author) doesn't break the read.
+t_respond_renovate_pr_without_comment_id_quotes_the_latest_owner_comment() {
+  fixtures respond-renovate-latest respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}"
+  expect_status 0
+  expect_call "issue create -R soodoh/example --title Upgrade jsdom to v31 --body-file * --label enhancement --label ready-for-agent <<< ${renovate_issue_body}> Upgrade it.\n> \n> Keep \`old\` flag."
+  expect_no_call 'api repos/soodoh/example/issues/comments/*'
+}
+
+# The owner's latest comment was edited by someone else: no fallback to an older
+# owner comment, so nothing is filed.
+t_respond_renovate_pr_without_comment_id_refuses_an_edited_latest_comment() {
+  fixtures respond-renovate-latest-edited respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}"
+  expect_status 1
+  expect_stderr '::error::no owner comment on #7 to use as the decision, or someone else edited it'
+  expect_no_call 'issue create *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'issue edit *'
+}
+
+t_respond_renovate_pr_dry_run_only_reads() {
+  fixtures respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99 DRY_RUN=1
+  expect_status 0
+  expect_output 'stage=upgrade-issue'
+  expect_call_count 1 '*'
+  expect_call 'api repos/soodoh/example/issues/7'
+}
+
+# A second reply, or an open issue that already links the PR: nothing is filed
+# or commented, and the labels still come off because the reply settles it.
+t_respond_renovate_pr_with_an_open_issue_files_nothing() {
+  fixtures respond-renovate-existing respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99
+  expect_status 0
+  expect_no_call 'issue create *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'api graphql *'
+  expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human'
+  has_line "$CASE_DIR/summary" 'Upgrade issue #20 already open for https://github.com/soodoh/example/pull/7; filed nothing.' ||
+    fail "existing issue not reported in the step summary"
+}
+
+# The issue exists, so a failed link comment only warns and the labels come off.
+t_respond_renovate_pr_comment_failure_only_warns() {
+  fixtures respond-renovate-comment-fails respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99
+  expect_status 0
+  expect_stderr '::warning::could not link https://github.com/soodoh/example/issues/20 on PR #7'
+  expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human'
+}
+
+# When filing fails, the script fails before the labels come off, so the owner
+# can reply again.
+t_respond_renovate_pr_keeps_the_labels_when_filing_fails() {
+  fixtures respond-renovate-create-fails respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99
+  expect_status 1
+  expect_no_call 'pr comment *'
+  expect_no_call 'issue edit *'
+}
+
+# Without COMMENT_ID and with no owner comment there is no decision to quote.
+t_respond_renovate_pr_without_an_owner_comment_files_nothing() {
+  fixtures respond-renovate-no-owner-comment respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}"
+  expect_status 1
+  expect_stderr '::error::no owner comment on #7 to use as the decision, or someone else edited it'
+  expect_no_call 'issue create *'
+  expect_no_call 'issue edit *'
+}
+
+# Someone else can edit the owner's comment and keep its author, so a comment
+# whose last editor isn't the owner is no decision (the rule of owner-comments.sh).
+t_respond_renovate_pr_refuses_a_comment_edited_by_someone_else() {
+  fixtures respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=98
+  expect_status 1
+  expect_stderr '::error::no owner comment on #7 to use as the decision, or someone else edited it'
+  expect_no_call 'issue create *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'issue edit *'
+}
+
+t_respond_renovate_pr_accepts_a_comment_edited_by_the_owner() {
+  fixtures respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=97
+  expect_status 0
+  expect_call "issue create -R soodoh/example --title Upgrade jsdom to v31 --body-file * --label enhancement --label ready-for-agent <<< ${renovate_issue_body}> Edited by the owner."
+}
+
+# A failed read is reported as one, not as a missing comment.
+t_respond_renovate_pr_fails_when_the_comments_cannot_be_read() {
+  fixtures respond-renovate-read-fails respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}"
+  expect_status 1
+  expect_stderr '::error::could not read the comments on #7*'
+  expect_no_call 'issue create *'
+  expect_no_call 'issue edit *'
+}
+
+t_respond_renovate_pr_rejects_a_non_numeric_comment_id() {
+  fixtures respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID='99/../../x'
+  expect_status 1
+  expect_no_call 'issue create *'
+  expect_no_call 'issue edit *'
+}
+
+# COMMENT_ID is checked before the stage is chosen, so a dry run and a run that
+# finds an open issue reject it too.
+t_respond_rejects_a_non_numeric_comment_id_before_any_stage() {
+  fixtures respond-renovate-existing respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID='99/../../x' DRY_RUN=1
+  expect_status 1
+  expect_no_call 'issue edit *'
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID='99/../../x'
+  expect_status 1
+  expect_no_call 'issue edit *'
+}
+
+t_respond_renovate_pr_ignores_other_commenters() {
+  fixtures respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENTER=someone COMMENT_ID=99
+  expect_status 0
+  expect_call_count 0 '*'
+}
+
+t_respond_closed_renovate_pr_does_nothing() {
+  fixtures respond-renovate-closed respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99
+  expect_status 0
+  expect_call_count 1 '*'
+}
+
+t_respond_renovate_pr_without_agent_waiting_does_nothing() {
+  fixtures respond-renovate-no-waiting respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99
+  expect_status 0
+  expect_call_count 1 '*'
+}
+
+## scripts/owner-fix-result.sh after a reason=owner fix (#54)
+
+owner_fix_env=(REPO=soodoh/example PR=7 HEAD_SHA=abc123 AGENT_DISPATCH_WORKFLOW=agents.yml)
+
+t_owner_fix_unchanged_head_dispatches_review() {
+  fixtures owner-fix-unchanged
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}"
+  expect_status 0
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=review -f number=7 -f reason='
+  has_line "$CASE_DIR/summary" '- #7 is still at abc123; dispatched review.' || fail "dispatch not reported in the step summary"
+}
+
+t_owner_fix_moved_head_leaves_review_to_the_push() {
+  fixtures owner-fix-moved
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}"
+  expect_status 0
+  expect_no_call 'workflow run *'
+  has_line "$CASE_DIR/summary" '- #7 moved to def456; the push triggers the review.' || fail "move not reported in the step summary"
+}
+
+t_owner_fix_held_pr_waits_for_the_owner() {
+  fixtures owner-fix-held
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}"
+  expect_status 0
+  expect_no_call 'workflow run *'
+  # shellcheck disable=SC2016 # literal backticks in the summary line
+  has_line "$CASE_DIR/summary" '- #7 is labelled `agent-waiting`: not dispatching review.' || fail "hold not reported in the step summary"
+}
+
+t_owner_fix_closed_pr_is_left_alone() {
+  fixtures owner-fix-closed
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}"
+  expect_status 0
+  expect_no_call 'workflow run *'
+  has_line "$CASE_DIR/summary" '- #7 is MERGED: no re-review needed.' || fail "state not reported in the step summary"
+}
+
 ## owner_hold skips (scripts/lib/common.sh, #65)
 
 t_ci_failure_skips_pr_held_by_owner() {
@@ -663,7 +1079,7 @@ t_find_conflicts_escalates_after_unresolved_attempts() {
   expect_status 0
   expect_call 'api repos/soodoh/example/compare/aaa1111...abc123 --jq .status'
   expect_call 'api repos/soodoh/example/compare/bbb2222...abc123 --jq .status'
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
   expect_call "pr comment 7 -R soodoh/example --body @soodoh this PR still conflicts with its base after 2 rebase attempts that didn't resolve the conflict."
   expect_no_call 'workflow run *'
   expect_no_call 'api repos/soodoh/example/branches/*'
@@ -676,7 +1092,7 @@ t_find_conflicts_legacy_and_failed_compare_count_as_unresolved() {
   run scripts/find-conflicts.sh "${conflict_env[@]}"
   expect_status 0
   expect_stderr '::warning::could not compare bbb2222 with abc123; counting that rebase attempt as unresolved'
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
   expect_call "pr comment 7 -R soodoh/example --body @soodoh this PR still conflicts with its base after 2 rebase attempts that didn't resolve the conflict."
   expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=8 -f reason=conflict'
   expect_call 'pr comment 8 -R soodoh/example --body <!-- agent:conflict-fix --> def456 base=fff9999\nThis PR conflicts with its base. Dispatched a rebase, attempt 1 of 2.'
@@ -700,6 +1116,718 @@ t_find_conflicts_dry_run_logs_the_unresolved_count() {
   expect_stderr '#7 conflicts at abc123 after 0 unresolved rebase attempt(s): would fix'
   expect_no_call 'workflow run *'
   expect_no_call 'pr comment *'
+}
+
+## find-conflicts.sh up-to-date pass (#192)
+
+# The fixtures share dev/fixtures/find-conflicts-behind-prs: one pr-view per PR
+# number (11 draft, 12 auto-merge off, 13 agent-waiting, 14 ready-for-human,
+# 15 no agent-review, 16 failed agent-review, 17 stale CANCELLED run beside a
+# newer SUCCESS, 18 and 19 a queued re-run beside an older SUCCESS with a null
+# and a 0001-01-01 startedAt, 20 to 23 ready, 24 not BEHIND) and the
+# update-branch results (21 fails, the others succeed). Each case adds its own
+# pr-list, in a directory named for the scenario.
+behind_case() {
+  fixtures "find-conflicts-behind-$1" find-conflicts-behind-prs
+  shift
+  run scripts/find-conflicts.sh REPO=soodoh/example "$@"
+  expect_status 0
+}
+
+# expect_not_updated PR REASON: the PR was left alone and the run says why.
+expect_not_updated() {
+  expect_stderr "#$1 is behind its base; not updated: $2"
+  expect_no_call 'pr update-branch *'
+  expect_output 'updated='
+  has_line "$CASE_DIR/summary" 'Agent PR brought up to date with its base: none' ||
+    fail "summary does not say none"
+}
+
+t_find_conflicts_behind_skips_draft() {
+  behind_case draft
+  expect_not_updated 11 draft
+}
+
+t_find_conflicts_behind_skips_auto_merge_off() {
+  behind_case auto-merge-off
+  expect_not_updated 12 'auto-merge is off'
+}
+
+t_find_conflicts_behind_skips_pr_held_by_agent_waiting() {
+  behind_case held-waiting
+  expect_stderr 'PR #13 skipped: behind its base but labelled agent-waiting, waiting on the owner'
+  expect_no_call 'pr update-branch *'
+  expect_output 'updated='
+  has_line "$CASE_DIR/summary" 'Skipped, waiting on the owner: #13 (agent-waiting)' ||
+    fail "skip not reported in the step summary"
+}
+
+t_find_conflicts_behind_skips_pr_held_by_ready_for_human() {
+  behind_case held-human
+  expect_stderr 'PR #14 skipped: behind its base but labelled ready-for-human, waiting on the owner'
+  expect_no_call 'pr update-branch *'
+  expect_output 'updated='
+  has_line "$CASE_DIR/summary" 'Skipped, waiting on the owner: #14 (ready-for-human)' ||
+    fail "skip not reported in the step summary"
+}
+
+t_find_conflicts_behind_skips_pr_without_agent_review() {
+  behind_case no-review
+  expect_not_updated 15 'no agent-review check'
+}
+
+t_find_conflicts_behind_skips_failed_agent_review() {
+  behind_case failed-review
+  expect_not_updated 16 'checks not green: agent-review'
+}
+
+# A superseded run leaves a CANCELLED run beside the newer one of the same
+# check; only the latest counts.
+t_find_conflicts_behind_ignores_stale_cancelled_run() {
+  behind_case stale-cancelled
+  expect_call 'pr update-branch 17 -R soodoh/example'
+  expect_output 'updated=17'
+  has_line "$CASE_DIR/summary" 'Agent PR brought up to date with its base: #17' ||
+    fail "summary does not name #17"
+}
+
+# A queued re-run beside an older SUCCESS is not green, whatever startedAt the
+# queued run reports (null, or the zero time).
+t_find_conflicts_behind_queued_rerun_with_null_start_is_not_green() {
+  behind_case queued-null
+  expect_not_updated 18 'checks not green: agent-review'
+}
+
+t_find_conflicts_behind_queued_rerun_with_zero_start_is_not_green() {
+  behind_case queued-epoch
+  expect_not_updated 19 'checks not green: agent-review'
+}
+
+t_find_conflicts_behind_dry_run_names_the_pr_but_does_not_update() {
+  behind_case dry-run DRY_RUN=1
+  expect_no_call 'pr update-branch *'
+  expect_output 'updated=20'
+  expect_stderr '#20 is behind its base and ready: would update the branch'
+  has_line "$CASE_DIR/summary" 'Agent PR brought up to date with its base: #20 (dry run)' ||
+    fail "summary does not name #20 as a dry run"
+}
+
+t_find_conflicts_behind_failed_update_tries_the_next_candidate_only() {
+  behind_case update-fails
+  expect_stderr '::warning::could not update the branch of #21: GraphQL: merge conflict between base and head (updateBranch)'
+  expect_call 'pr update-branch 21 -R soodoh/example'
+  expect_call 'pr update-branch 22 -R soodoh/example'
+  expect_no_call 'pr update-branch 23 *'
+  expect_call_count 2 'pr update-branch *'
+  expect_output 'updated=22'
+}
+
+t_find_conflicts_behind_with_no_behind_pr_updates_nothing() {
+  behind_case none
+  expect_no_call 'pr update-branch *'
+  expect_output 'updated='
+  expect_output 'conflicting='
+  has_line "$CASE_DIR/summary" 'Agent PR brought up to date with its base: none' ||
+    fail "summary does not say none"
+}
+
+## carry-review.sh publish (#192)
+
+carry_from=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+carry_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+carry_env=(REPO=soodoh/example "HEAD_SHA=$carry_head" "FROM=$carry_from")
+
+# expect_stdout_only_key_values: every stdout line is a key=value line, so
+# stdout follows the scripts' key=value convention (README, Dry runs).
+expect_stdout_only_key_values() {
+  local bad
+  bad="$(grep -vE '^[a-z_]+=' "$CASE_DIR/stdout" || true)"
+  [[ -z "$bad" ]] || fail "stdout has lines that are not key=value: $(tr '\n' '|' <<<"$bad")"
+}
+
+# expect_not_carried REASON: no check run was posted and the run says carry=false with REASON.
+expect_not_carried() {
+  expect_status 0
+  expect_output 'carry=false'
+  expect_output "reason=$1"
+  expect_no_call 'api -X POST *'
+  expect_stdout_only_key_values
+}
+
+t_carry_publish_posts_the_carried_check_run() {
+  fixtures carry-publish-success carry-publish-post
+  script_args=(publish)
+  run scripts/carry-review.sh "${carry_env[@]}"
+  expect_status 0
+  expect_output 'carry=true'
+  expect_output "reason=agent-review carried over from $carry_from"
+  expect_call_count 1 'api -X POST *'
+  expect_call_count 1 'api -X POST repos/soodoh/example/check-runs *'
+  expect_call "api -X POST repos/soodoh/example/check-runs --input - <<< {\\n  \"name\": \"agent-review\",\\n  \"head_sha\": \"$carry_head\",\\n  \"status\": \"completed\",\\n  \"conclusion\": \"success\",\\n  \"output\": {\\n    \"title\": \"Carried over from aaaaaaaaaaaa\",\\n    \"summary\": \"This commit only merges the base branch into $carry_from, which passed agent review, and the PR's own diff is unchanged, so the review was not run again.\"\\n  }\\n}"
+  has_line "$CASE_DIR/summary" "agent-review carried over from $carry_from to $carry_head: *" ||
+    fail "carry not reported in the step summary"
+}
+
+# gh prints the new check run's URL; it must not reach stdout, which holds only
+# key=value lines (README, Dry runs).
+t_carry_publish_stdout_holds_only_key_value_lines() {
+  fixtures carry-publish-success carry-publish-post
+  script_args=(publish)
+  run scripts/carry-review.sh "${carry_env[@]}"
+  expect_status 0
+  expect_output 'carry=true'
+  expect_stdout_only_key_values
+}
+
+t_carry_publish_does_not_carry_a_failed_review() {
+  fixtures carry-publish-failure
+  script_args=(publish)
+  run scripts/carry-review.sh "${carry_env[@]}"
+  expect_not_carried "the latest agent-review from soodoh-agent on $carry_from is failure, not success"
+}
+
+t_carry_publish_does_not_carry_a_cancelled_review() {
+  fixtures carry-publish-cancelled
+  script_args=(publish)
+  run scripts/carry-review.sh "${carry_env[@]}"
+  expect_not_carried "the latest agent-review from soodoh-agent on $carry_from is cancelled, not success"
+}
+
+t_carry_publish_ignores_a_review_from_another_app() {
+  fixtures carry-publish-other-app
+  script_args=(publish)
+  run scripts/carry-review.sh "${carry_env[@]}"
+  expect_not_carried "the latest agent-review from soodoh-agent on $carry_from is none, not success"
+}
+
+t_carry_publish_does_not_carry_when_there_is_no_review() {
+  fixtures carry-publish-absent
+  script_args=(publish)
+  run scripts/carry-review.sh "${carry_env[@]}"
+  expect_not_carried "the latest agent-review from soodoh-agent on $carry_from is none, not success"
+}
+
+t_carry_publish_read_failure_means_no_carry() {
+  fixtures carry-publish-read-fails
+  script_args=(publish)
+  run scripts/carry-review.sh "${carry_env[@]}"
+  expect_not_carried "an error occurred in publish"
+}
+
+t_carry_publish_post_failure_means_no_carry() {
+  fixtures carry-publish-success carry-publish-post-fails
+  script_args=(publish)
+  run scripts/carry-review.sh "${carry_env[@]}"
+  expect_status 0
+  expect_output 'carry=false'
+  expect_output 'reason=an error occurred in publish'
+  expect_call_count 1 'api -X POST *'
+  expect_stdout_only_key_values
+}
+
+## dev/check-prompt-paths.sh
+
+# prompt_paths LINE...: run the check on fixture prompt text, one line per
+# argument, written to $CASE_DIR/p.md, with the real allowlist.
+prompt_paths() {
+  printf '%s\n' "$@" >"$CASE_DIR/p.md"
+  run dev/check-prompt-paths.sh FILES="$CASE_DIR/p.md"
+}
+
+# expect_violations N: stdout holds exactly N violation lines.
+expect_violations() {
+  [[ "$(wc -l <"$CASE_DIR/stdout")" -eq "$1" ]] || fail "expected $1 violation lines, got: $(tr '\n' '|' <"$CASE_DIR/stdout")"
+}
+
+t_prompt_paths_pass_on_main_prompts() {
+  run dev/check-prompt-paths.sh
+  expect_status 0
+  expect_violations 0
+}
+
+# With nothing allowed, the real tree's known mentions are reported, so the case
+# above can't pass by scanning nothing (for example if yq returned no prompts).
+t_prompt_paths_scan_real_prompts() {
+  : >"$CASE_DIR/empty.txt"
+  run dev/check-prompt-paths.sh ALLOWLIST="$CASE_DIR/empty.txt"
+  expect_status 1
+  expect_output '.github/workflows/triage.yml: docs/agents/issue-tracker.md'
+  expect_output '.github/workflows/to-tickets.yml: docs/agents/issue-tracker.md'
+  expect_output '.github/workflows/retro.yml: CODING_STANDARDS.md'
+}
+
+t_prompt_paths_missing_allowlist_is_an_error() {
+  printf 'See GLOSSARY.md.\n' >"$CASE_DIR/p.md"
+  run dev/check-prompt-paths.sh ALLOWLIST="$CASE_DIR/nope.txt" FILES="$CASE_DIR/p.md"
+  expect_status 2
+  expect_stderr '*allowlist*missing*'
+}
+
+t_prompt_paths_flag_path_not_in_allowlist() {
+  prompt_paths 'Read docs/agents/workflow.md before you start.'
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: docs/agents/workflow.md"
+  expect_violations 1
+}
+
+t_prompt_paths_read_yaml_prompt_blocks() {
+  cat >"$CASE_DIR/w.yml" <<'YAML'
+on: workflow_call
+jobs:
+  call:
+    uses: ./.github/workflows/other.yml
+  agent:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo docs/agents/ignored.md
+      - with:
+          prompt: |
+            Follow docs/agents/issue-tracker.md.
+            Then read docs/agents/workflow.md.
+YAML
+  run dev/check-prompt-paths.sh FILES="$CASE_DIR/w.yml"
+  expect_status 1
+  expect_output "$CASE_DIR/w.yml: docs/agents/workflow.md"
+  expect_violations 1
+}
+
+t_prompt_paths_accept_root_files_flag_other_docs_agents() {
+  prompt_paths 'See GLOSSARY.md and CODING_STANDARDS.md.' 'Also see docs/agents/other.md.'
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: docs/agents/other.md"
+  expect_violations 1
+}
+
+t_prompt_paths_flag_root_file_missing_from_allowlist() {
+  printf 'docs/agents/domain.md\n' >"$CASE_DIR/allow.txt"
+  printf 'See GLOSSARY.md.\n' >"$CASE_DIR/p.md"
+  run dev/check-prompt-paths.sh ALLOWLIST="$CASE_DIR/allow.txt" FILES="$CASE_DIR/p.md"
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: GLOSSARY.md"
+}
+
+t_prompt_paths_accept_allowlisted_and_bare_directory() {
+  prompt_paths 'Follow docs/agents/issue-tracker.md and CODING_STANDARDS.md.' \
+    'Steering files: AGENTS.md, docs/agents/, .claude/.'
+  expect_status 0
+  expect_violations 0
+}
+
+t_prompt_paths_exempt_sentence_naming_automation_repo() {
+  prompt_paths 'This is the rule in the Verification section of docs/agents/workflow.md in soodoh/agent-workflows.'
+  expect_status 0
+}
+
+t_prompt_paths_second_sentence_does_not_exempt() {
+  prompt_paths 'Read docs/agents/workflow.md. The source is soodoh/agent-workflows.'
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: docs/agents/workflow.md"
+}
+
+t_prompt_paths_exemption_covers_only_its_sentence() {
+  prompt_paths 'Read docs/agents/workflow.md in soodoh/agent-workflows. Then read docs/agents/other.md.'
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: docs/agents/other.md"
+  expect_violations 1
+}
+
+## scripts/report-setup-failure.sh (#139)
+
+setup_env=(REPO=soodoh/example NUMBER=7 RUN_URL=https://example.test/run/2)
+
+t_setup_failure_implement_comments_on_the_first_failure() {
+  fixtures setup-failure-fresh setup-failure-write
+  run scripts/report-setup-failure.sh "${setup_env[@]}" KIND=implement
+  expect_status 0
+  expect_call_count 1 'issue comment 7 -R soodoh/example --body @soodoh agent setup failed before the session started, so no code was written: https://example.test/run/2. *\n<!-- agent:setup-failure -->'
+  expect_no_call 'pr comment *'
+}
+
+t_setup_failure_fix_names_the_redispatch() {
+  fixtures setup-failure-fresh setup-failure-write
+  run scripts/report-setup-failure.sh "${setup_env[@]}" KIND=fix REASON=review
+  expect_status 0
+  expect_call_count 1 'pr comment 7 -R soodoh/example --body @soodoh agent setup failed before the fix session started, so nothing was pushed: https://example.test/run/2. *gh workflow run agents.yml --ref main -f task=fix -f number=7 -f reason=review*\n<!-- agent:setup-failure -->'
+  expect_no_call 'issue comment *'
+}
+
+# The latest agent comment is already a setup-failure comment: a human's
+# comment, or a person quoting the marker, doesn't end the streak.
+t_setup_failure_stays_quiet_during_a_streak() {
+  fixtures setup-failure-streak setup-failure-write
+  run scripts/report-setup-failure.sh "${setup_env[@]}" KIND=implement
+  expect_status 0
+  expect_stderr '::notice::#7 already has an unanswered setup-failure comment; not pinging again'
+  expect_no_call 'issue comment *'
+  expect_no_call 'pr comment *'
+}
+
+# A later agent comment (the run notes of a run that got through setup) ends the streak.
+t_setup_failure_pings_again_after_the_streak_resets() {
+  fixtures setup-failure-reset setup-failure-write
+  run scripts/report-setup-failure.sh "${setup_env[@]}" KIND=fix REASON=ci
+  expect_status 0
+  expect_call_count 1 'pr comment 7 -R soodoh/example --body @soodoh agent setup failed before the fix session started*'
+}
+
+t_setup_failure_comments_when_the_comments_cannot_be_read() {
+  fixtures setup-failure-unreadable setup-failure-write
+  run scripts/report-setup-failure.sh "${setup_env[@]}" KIND=implement
+  expect_status 0
+  expect_stderr '::warning::could not read the comments on #7; posting the setup-failure comment anyway'
+  expect_call_count 1 'issue comment 7 -R soodoh/example --body @soodoh agent setup failed*'
+}
+
+# review-result.sh: a PR the owner holds gets the comment and the check run,
+# but no fix dispatch, label, issue edit or @-ping. A verdict that would escalate
+# on an unheld PR still turns auto-merge off, so a passing check can't merge a
+# PR the owner hasn't answered.
+# held_review_case VERDICT FIXTURE...: run the review with VERDICT on a PR held
+# through the first fixture dir (which has the label), with the other dirs and
+# review-result after it, and check what a held PR never gets.
+held_review_case() {
+  local verdict="$1"
+  shift
+  fixtures "$@" review-result
+  printf 'Finding.\n' >"$CASE_DIR/body.md"
+  run scripts/review-result.sh "${review_env[@]}" VERDICT="$verdict" BODY_FILE="$CASE_DIR/body.md" \
+    AGENT_DISPATCH_WORKFLOW=agents.yml ${held_env[@]+"${held_env[@]}"}
+  expect_status 0
+  expect_call 'pr comment 7 -R soodoh/example --body-file *'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *'
+  expect_no_call 'workflow run *'
+  expect_no_call 'pr edit *'
+  expect_no_call 'issue edit *'
+  expect_no_call 'pr comment 7 -R soodoh/example --body *'
+  expect_no_call 'api graphql *'
+}
+held_env=()
+
+# expect_held_auto_merge_off VERDICT LABEL: the held PR's auto-merge was read and turned off.
+expect_held_auto_merge_off() {
+  expect_stderr "PR #7: no fix or escalation for the $1 verdict, labelled $2 and waiting on the owner; auto-merge off requested"
+  expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
+  expect_call 'pr merge 7 -R soodoh/example --disable-auto'
+}
+
+# expect_held_auto_merge_untouched VERDICT LABEL: the held PR's auto-merge was left as it was.
+expect_held_auto_merge_untouched() {
+  expect_stderr "PR #7: no fix or escalation for the $1 verdict, labelled $2 and waiting on the owner"
+  expect_no_call 'pr view 7 -R soodoh/example --json autoMergeRequest*'
+  expect_no_call 'pr merge *'
+}
+
+# changes below MAX_ROUNDS would dispatch fix on an unheld PR, so nothing is escalated.
+t_review_changes_below_max_on_ready_for_human_pr_changes_nothing() {
+  held_review_case changes review-held review-rounds-below-max
+  expect_held_auto_merge_untouched changes ready-for-human
+}
+
+t_review_changes_below_max_on_agent_waiting_pr_changes_nothing() {
+  held_review_case changes review-held-waiting review-rounds-below-max
+  expect_held_auto_merge_untouched changes agent-waiting
+}
+
+# changes at MAX_ROUNDS would escalate on an unheld PR, so auto-merge goes off.
+t_review_changes_at_max_on_ready_for_human_pr_turns_auto_merge_off_only() {
+  held_review_case changes review-held review-rounds-at-max
+  expect_held_auto_merge_off changes ready-for-human
+}
+
+t_review_changes_at_max_on_agent_waiting_pr_turns_auto_merge_off_only() {
+  held_review_case changes review-held-waiting review-rounds-at-max
+  expect_held_auto_merge_off changes agent-waiting
+}
+
+# An agent PR off agent/* would escalate on an unheld PR (see #183), so auto-merge goes off.
+t_review_changes_below_max_off_an_agent_branch_on_a_held_pr_turns_auto_merge_off_only() {
+  held_review_case changes review-held review-head-off-agent review-rounds-below-max
+  expect_held_auto_merge_off changes ready-for-human
+}
+
+# A KIND that is neither agent nor renovate escalates on an unheld PR too.
+t_review_changes_on_a_non_agent_held_pr_turns_auto_merge_off_only() {
+  held_env=(KIND=other)
+  held_review_case changes review-held
+  held_env=()
+  expect_held_auto_merge_off changes ready-for-human
+}
+
+t_review_human_on_ready_for_human_pr_turns_auto_merge_off_only() {
+  held_review_case human review-held
+  expect_held_auto_merge_off human ready-for-human
+}
+
+t_review_human_on_agent_waiting_pr_turns_auto_merge_off_only() {
+  held_review_case human review-held-waiting
+  expect_held_auto_merge_off human agent-waiting
+}
+
+# A pass that the protected-paths check turns into human is a human verdict.
+t_review_protected_path_pass_on_ready_for_human_pr_turns_auto_merge_off_only() {
+  held_review_case pass review-held review-protected-path
+  expect_held_auto_merge_off human ready-for-human
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Needs a human decision"*'
+}
+
+t_review_protected_path_pass_on_agent_waiting_pr_turns_auto_merge_off_only() {
+  held_review_case pass review-held-waiting review-protected-path
+  expect_held_auto_merge_off human agent-waiting
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Needs a human decision"*'
+}
+
+# A held PR whose auto-merge is already off: nothing to disable.
+t_review_human_on_held_pr_with_auto_merge_off_disables_nothing() {
+  held_review_case human review-held escalate-auto-merge-off
+  expect_stderr 'auto-merge is not enabled on #7'
+  expect_no_call 'pr merge *'
+}
+
+# A failed --disable-auto on a held PR warns and is noted in the summary; the
+# review step still succeeds, as it does in escalate.
+t_review_human_on_held_pr_warns_when_disable_auto_fails() {
+  held_review_case human review-held escalate-disable-auto-fails
+  expect_call 'pr merge 7 -R soodoh/example --disable-auto'
+  expect_stderr '::warning::could not turn off auto-merge on #7: GraphQL: Resource not accessible by integration (disablePullRequestAutoMerge)'
+}
+
+# A plain pass reads no labels: the comment and check run are posted.
+t_review_pass_on_ready_for_human_pr_posts_comment_and_check() {
+  held_review_case pass review-held review-no-protected-path
+  expect_no_call 'pr view *'
+  expect_no_call 'pr merge *'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Approved by agent review"*'
+}
+
+t_review_pass_on_agent_waiting_pr_posts_comment_and_check() {
+  held_review_case pass review-held-waiting review-no-protected-path
+  expect_no_call 'pr view *'
+  expect_no_call 'pr merge *'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Approved by agent review"*'
+}
+
+# If the labels can't be read, the verdict is already published: warn, then
+# follow up as before the hold rule.
+t_review_unreadable_labels_warns_and_dispatches_fix() {
+  fixtures review-labels-unreadable review-dispatch-fix review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  expect_stderr '::warning::could not read the labels of PR #7; not checking whether the owner holds it'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
+}
+
+t_review_pass_and_error_do_not_read_labels() {
+  fixtures review-no-protected-path review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=pass
+  expect_status 0
+  expect_no_call 'pr view *'
+  fixtures review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=error
+  expect_status 0
+  expect_no_call 'pr view *'
+}
+
+# gate.sh pr-fix: a PR the owner holds is fixed only for reason=owner.
+# gate_case DIR REASON: run `gate.sh pr-fix` on PR 7 through fixture DIR, with
+# REASON in the environment (left out when empty, so it is truly unset). The
+# gate's output is in $CASE_DIR/stdout.
+gate_case() {
+  fixtures "$1" gate-pr-fix
+  script_args=(pr-fix soodoh/example 7)
+  run scripts/gate.sh ${2:+REASON="$2"}
+  script_args=()
+}
+
+t_gate_pr_fix_refuses_held_pr_unless_owner() {
+  local dir label reason
+  for dir in gate-pr-fix-held:ready-for-human gate-pr-fix-waiting:agent-waiting; do
+    label="${dir#*:}"
+    for reason in review ci conflict ""; do
+      gate_case "${dir%%:*}" "$reason"
+      expect_status 0
+      expect_output 'ok=false'
+      expect_output "reason=PR #7 is labelled '$label', so only reason=owner may fix it (fix reason: ${reason:-unset})"
+    done
+  done
+}
+
+t_gate_pr_fix_allows_held_pr_for_owner() {
+  gate_case gate-pr-fix-held owner
+  expect_status 0
+  expect_output 'ok=true'
+  expect_output 'model=*'
+  gate_case gate-pr-fix-waiting owner
+  expect_status 0
+  expect_output 'ok=true'
+}
+
+t_gate_pr_fix_allows_unheld_pr_for_any_reason() {
+  local reason
+  for reason in review ci conflict owner ""; do
+    gate_case gate-pr-fix-unheld "$reason"
+    expect_status 0
+    expect_output 'ok=true'
+    expect_output 'reason=PR #7 passed the fix guards'
+  done
+}
+
+## scripts/app-token.sh and scripts/revoke-token.sh, against a stub curl
+
+# stub_curl: put a curl in the case's bin that logs its argv (ARGV line), the
+# URL and Authorization header from its -K config on stdin, and any
+# --data-binary body to $CASE_DIR/curl.log. It answers the installation
+# lookup (200), the token request (201, token ghs_STUBTOKEN) and the token
+# revocation (HTTP $STUB_CURL_CODE, default 204), and fails anything else.
+stub_curl() {
+  cat >"$CASE_DIR/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+log="${STUB_CURL_LOG:?}"
+printf 'ARGV %s\n' "$*" >>"$log"
+out=/dev/null data=""
+while (($#)); do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    --data-binary) data="$2"; shift ;;
+  esac
+  shift
+done
+cfg="$(cat)"
+url="$(sed -n 's/^url = "\(.*\)"$/\1/p' <<<"$cfg")"
+printf 'URL %s\n' "$url" >>"$log"
+sed -n 's/^header = "\(Authorization: .*\)"$/AUTH \1/p' <<<"$cfg" >>"$log"
+[[ -z "$data" ]] || printf 'DATA %s\n' "$data" >>"$log"
+case "$url" in
+  */installation/token) code="${STUB_CURL_CODE:-204}" body="" ;;
+  */repos/*/installation) code=200 body='{"id":42,"app_slug":"stub-agent"}' ;;
+  */app/installations/42/access_tokens) code=201 body='{"token":"ghs_STUBTOKEN","expires_at":"2026-01-01T00:00:00Z"}' ;;
+  *) echo "stub curl: unexpected URL $url" >&2; exit 7 ;;
+esac
+printf '%s' "$body" >"$out"
+printf '%s' "$code"
+STUB
+  chmod +x "$CASE_DIR/bin/curl"
+}
+
+# app_key: a throwaway RSA key for app-token.sh to sign with.
+app_key() { openssl genrsa 2048 2>/dev/null; }
+
+t_app_token_mints_a_scoped_token() {
+  stub_curl
+  run scripts/app-token.sh APP_ID=123 APP_KEY="$(app_key)" GITHUB_REPOSITORY=soodoh/example \
+    REPOSITORIES="other, example" PERMISSIONS="contents=write issues= pull-requests=read" \
+    GITHUB_OUTPUT="$CASE_DIR/output" STUB_CURL_LOG="$CASE_DIR/curl.log"
+  expect_status 0
+  has_line "$CASE_DIR/curl.log" 'URL https://api.github.com/repos/soodoh/example/installation' ||
+    fail "no installation lookup"
+  has_line "$CASE_DIR/curl.log" 'DATA {"repositories":["example","other"],"permissions":{"contents":"write","pull_requests":"read"}}' ||
+    fail "the token request is not scoped to the repositories and permissions"
+  has_line "$CASE_DIR/curl.log" 'AUTH Authorization: Bearer *.*.*' || fail "no JWT in the curl config"
+  [[ "$(cat "$CASE_DIR/output" 2>/dev/null)" == $'token=ghs_STUBTOKEN\napp-slug=stub-agent' ]] ||
+    fail "GITHUB_OUTPUT is not exactly token and app-slug: $(cat "$CASE_DIR/output" 2>/dev/null)"
+  has_line "$CASE_DIR/stdout" '::add-mask::ghs_STUBTOKEN' || fail "the token is not masked"
+  if grep -v '^::add-mask::' "$CASE_DIR/stdout" | grep -q 'ghs_STUBTOKEN'; then fail "the token reached stdout"; fi
+  if grep '^ARGV ' "$CASE_DIR/curl.log" | grep -q 'Bearer'; then fail "a credential is in curl's argv"; fi
+}
+
+t_app_token_refuses_unscoped_and_admin_permissions() {
+  local pair
+  stub_curl
+  for pair in "contents= issues=|::error::PERMISSIONS is empty; *" \
+    "contents=admin|::error::bad permission 'contents=admin'; *"; do
+    run scripts/app-token.sh APP_ID=123 APP_KEY="$(app_key)" GITHUB_REPOSITORY=soodoh/example \
+      PERMISSIONS="${pair%%|*}" GITHUB_OUTPUT="$CASE_DIR/output" STUB_CURL_LOG="$CASE_DIR/curl.log"
+    expect_status 1
+    expect_stderr "${pair#*|}"
+  done
+  [[ ! -s "$CASE_DIR/curl.log" ]] || fail "curl ran before the permissions were checked"
+}
+
+t_revoke_token_handles_each_status() {
+  local code
+  stub_curl
+  for code in 204:"Revoked the App token." 401:"The App token was already revoked or expired." \
+    500:"::warning::Could not revoke the App token (HTTP 500); it expires within the hour."; do
+    run scripts/revoke-token.sh TOKEN=ghs_STUBTOKEN STUB_CURL_CODE="${code%%:*}" STUB_CURL_LOG="$CASE_DIR/curl.log"
+    expect_status 0
+    expect_stderr "${code#*:}"
+  done
+  has_line "$CASE_DIR/curl.log" 'ARGV *-X DELETE*' || fail "no DELETE"
+  has_line "$CASE_DIR/curl.log" 'AUTH Authorization: Bearer ghs_STUBTOKEN' || fail "the token is not in the curl config"
+  if grep '^ARGV ' "$CASE_DIR/curl.log" | grep -q 'ghs_STUBTOKEN'; then fail "the token is in curl's argv"; fi
+  run scripts/revoke-token.sh TOKEN= STUB_CURL_LOG="$CASE_DIR/empty.log"
+  expect_status 0
+  expect_stderr "No token to revoke."
+  [[ ! -e "$CASE_DIR/empty.log" ]] || fail "curl ran for an empty token"
+}
+
+## scripts/drop-root.sh
+
+# Off a GitHub-hosted runner it must stop before any sudo call: it would delete
+# the machine's own passwordless sudo rules.
+t_drop_root_refuses_to_run_off_a_hosted_runner() {
+  local env_args
+  cat >"$CASE_DIR/bin/sudo" <<'STUB'
+#!/usr/bin/env bash
+echo "sudo $*" >>"$STUB_SUDO_LOG"
+STUB
+  chmod +x "$CASE_DIR/bin/sudo"
+  for env_args in "" "GITHUB_ACTIONS=true" "GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=self-hosted"; do
+    # shellcheck disable=SC2086 # split into NAME=VALUE words on purpose
+    run scripts/drop-root.sh $env_args STUB_SUDO_LOG="$CASE_DIR/sudo.log"
+    expect_status 1
+    expect_stderr '::error::drop-root.sh runs only on GitHub-hosted runners; *'
+  done
+  [[ ! -e "$CASE_DIR/sudo.log" ]] || fail "sudo ran: $(cat "$CASE_DIR/sudo.log")"
+}
+
+## Non-issue agent branches never get fix (#72)
+
+# gate.sh pr-fix: only an issue branch (agent/<issue-number>-<slug>) is fixed.
+t_gate_pr_fix_refuses_a_non_issue_agent_branch() {
+  local reason
+  for reason in review ci conflict owner ""; do
+    gate_case gate-pr-fix-non-issue "$reason"
+    expect_status 0
+    expect_output 'ok=false'
+    expect_output 'reason=PR #7 is on agent/skills-sync, not an issue branch (agent/<issue-number>-<slug>)'
+  done
+}
+
+t_is_issue_branch_matches_the_implement_branch_shape() {
+  local ref
+  # shellcheck source=../scripts/lib/common.sh
+  source "$ROOT/scripts/lib/common.sh"
+  for ref in agent/72-keep-the-fix-agent-off agent/1-x agent/12-; do
+    is_issue_branch "$ref" || fail "$ref should be an issue branch"
+  done
+  for ref in agent/skills-sync agent/72 agent/72x-foo agent/-72-foo skills-sync main feature/agent/72-foo xagent/72-foo ""; do
+    ! is_issue_branch "$ref" || fail "$ref should not be an issue branch"
+  done
+}
+
+t_ci_failure_skips_a_non_issue_agent_branch() {
+  fixtures # none: the script must not call gh at all
+  run scripts/ci-failure.sh DRY_RUN=1 REPO=soodoh/example HEAD_BRANCH=agent/skills-sync HEAD_SHA=deadbeef PR=7
+  expect_status 0
+  expect_stderr '::notice::agent/skills-sync is not an agent/<issue-number>-<slug> branch; no fix agent runs on it'
+  expect_no_output 'action=*'
+  [[ ! -s "$CASE_DIR/gh.log" ]] || fail "gh was called"
+  run scripts/ci-failure.sh REPO=soodoh/example HEAD_BRANCH=agent/skills-sync HEAD_SHA=deadbeef PR=7
+  expect_status 0
+  expect_no_output 'action=*'
+  [[ ! -s "$CASE_DIR/gh.log" ]] || fail "gh was called"
+}
+
+t_find_conflicts_skips_a_non_issue_agent_branch() {
+  fixtures find-conflicts-non-issue
+  run scripts/find-conflicts.sh "${conflict_env[@]}"
+  expect_status 0
+  expect_output 'conflicting='
+  expect_stderr 'PR #7 skipped: agent/skills-sync is not an agent/<issue-number>-<slug> branch, so no fix agent runs on it'
+  expect_no_call 'api *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'pr edit *'
+  expect_no_call 'workflow run *'
 }
 
 if (($#)); then

@@ -8,9 +8,13 @@
 #   gate.sh pr-fix REPO NUMBER
 #
 # Set ACTOR in the environment to also check the triggering actor in the
-# issue and pr modes. Every mode prints key=value lines (and writes them to
-# GITHUB_OUTPUT): ok=true|false, reason=<text>, plus mode-specific keys. A
-# refusal exits 0 so unrelated events skip quietly; errors exit non-zero.
+# issue and pr modes. Set REASON (review|ci|owner|conflict) for pr-fix: a PR
+# labelled ready-for-human or agent-waiting is refused unless REASON is owner
+# (an empty or missing REASON counts as not owner).
+#
+# Every mode prints key=value lines (and writes them to GITHUB_OUTPUT):
+# ok=true|false, reason=<text>, plus mode-specific keys. A refusal exits 0 so
+# unrelated events skip quietly; errors exit non-zero.
 set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -150,7 +154,7 @@ gate_pr_review() {
 }
 
 gate_pr_fix() {
-  local repo="$1" number="$2" json author head model="$MODEL_SONNET" issue
+  local repo="$1" number="$2" json author head model="$MODEL_SONNET" issue held
   check_number "$number"
   maybe_check_actor
   json="$(pr_json "$repo" "$number")"
@@ -159,7 +163,13 @@ gate_pr_fix() {
   author="$(normalize_login "$(jq -r '.author.login' <<<"$json")")"
   is_agent_bot "$author" || refuse "PR #$number is by $author, not $AGENT_BOT"
   head="$(jq -r '.headRefName' <<<"$json")"
-  [[ "$head" == agent/* ]] || refuse "PR #$number is on $head, not an agent/* branch"
+  # A fix agent works from the issue the PR closes, so a branch without an
+  # issue number (agent/skills-sync, say) is never fixed.
+  is_issue_branch "$head" || refuse "PR #$number is on $head, not an issue branch (agent/<issue-number>-<slug>)"
+  # Only the owner's reply may resume a PR the owner holds.
+  if [[ "${REASON:-}" != "owner" ]] && held="$(owner_hold "$(jq -r '.labels[].name' <<<"$json")")"; then
+    refuse "PR #$number is labelled '$held', so only reason=owner may fix it (fix reason: ${REASON:-unset})"
+  fi
   if jq -e --arg l "$LABEL_OPUS" 'any(.labels[]; .name == $l)' <<<"$json" >/dev/null; then
     model="$MODEL_OPUS"
   else

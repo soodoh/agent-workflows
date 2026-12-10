@@ -67,9 +67,10 @@ jobs:
           LIMIT: ${{ inputs.limit }}
         run: find-unblocked.sh
 
-      # A sibling merge can leave an open agent PR conflicting; send it back
-      # to fix for a rebase.
-      - name: Rebase conflicting agent PRs
+      # A sibling merge can leave an open agent PR conflicting (send it back
+      # to fix for a rebase) or behind its base (strict required checks block
+      # the merge; bring one ready PR up to date with `gh pr update-branch`).
+      - name: Rebase conflicting agent PRs and update one that is behind
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           REPO: ${{ github.repository }}

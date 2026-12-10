@@ -1,0 +1,3 @@
+match: issue comment 7 -R soodoh/example --body *
+---
+https://github.com/soodoh/example/issues/7#issuecomment-9

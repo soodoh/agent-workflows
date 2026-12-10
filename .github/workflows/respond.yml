@@ -2,7 +2,11 @@ name: respond
 
 # The owner commented on an issue or PR labelled agent-waiting. Remove the
 # label and dispatch the stage that was waiting (spec -> to-tickets,
-# untriaged -> triage, agent PR -> fix, otherwise implement).
+# untriaged -> triage, agent PR -> fix, otherwise implement). On an agent PR
+# it also removes ready-for-human from the PR and its issues, and turns
+# auto-merge back on unless the caller passes auto-merge: false. On an open
+# Renovate PR that review escalated, the reply files an upgrade issue for
+# implement (quoting the reply as the decision) and dispatches nothing.
 
 on:
   workflow_call:
@@ -11,6 +15,10 @@ on:
         description: Issue or PR number.
         type: string
         required: true
+      auto-merge:
+        description: Turn auto-merge back on when the owner replies on an agent PR. Off leaves the PR for the owner to merge or close.
+        type: boolean
+        default: true
     secrets:
       AGENT_APP_PRIVATE_KEY:
         required: false
@@ -26,6 +34,16 @@ jobs:
     if: github.actor == 'soodoh' && github.event.comment.user.login == 'soodoh'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # One respond run per thread at a time. respond.sh checks agent-waiting,
+    # then acts (files the upgrade issue, comments, removes labels, dispatches),
+    # so two quick replies would both pass the check and act twice. A queued
+    # run re-reads the thread and sees what the one before it left. Never
+    # cancel: a cancelled run can leave a half-done write. Per number, so
+    # replies on other threads don't wait. Keep the name different from any
+    # group the caller uses, or the two deadlock.
+    concurrency:
+      group: agent-respond-${{ github.repository }}-${{ inputs.number }}
+      queue: max
     environment:
       name: agents
       deployment: false
@@ -39,12 +57,16 @@ jobs:
           client-id: ${{ vars.AGENT_APP_ID }}
           private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
           permission-issues: write
-          permission-pull-requests: read
+          permission-pull-requests: write
           permission-actions: write
+          # gh pr merge --auto needs contents: write as well (see #52).
+          permission-contents: write
       - name: Resume the waiting stage
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ inputs.number }}
           COMMENTER: ${{ github.event.comment.user.login }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          AUTO_MERGE: ${{ inputs.auto-merge }}
         run: respond.sh

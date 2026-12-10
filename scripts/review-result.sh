@@ -1,8 +1,19 @@
 #!/usr/bin/env bash
 # Publish a review verdict: a PR comment, the agent-review check run on the
 # head SHA, then the next step (dispatch fix, hand the PR to the owner, or file
-# an upgrade issue for a Renovate PR). On an agent PR's terminal review it also
-# files the review's follow_ups as needs-triage issues, before the check run.
+# an upgrade issue for a Renovate PR). A PR labelled ready-for-human or
+# agent-waiting gets the comment and check run, but no fix, no label and no
+# @-mention (a Renovate upgrade issue is still filed). A verdict that would
+# escalate on any other PR (human; changes on a non-agent PR, on an agent PR
+# whose head isn't an issue branch, or at MAX_ROUNDS) still turns auto-merge
+# off there, so a passing review can't merge a PR the owner hasn't answered.
+# fix only runs on issue branches (agent/<issue-number>-<slug>), so a changes
+# verdict below MAX_ROUNDS on an agent PR on any other branch (for example
+# skills-sync or agent/skills-sync) goes to the owner instead of dispatching a
+# fix the gate would refuse. The script reads the head branch itself; if that
+# fails it warns and dispatches fix anyway; the gate still guards it.
+# On an agent PR's terminal review it also files the review's follow_ups as
+# needs-triage issues, before the check run, held or not.
 #
 # Environment:
 #   REPO, PR, HEAD_SHA   the pull request and the commit that was reviewed
@@ -11,7 +22,8 @@
 #   SUMMARY              one or two sentences for the check run
 #   BODY_FILE            markdown findings to post as the PR comment, and as the
 #                        upgrade issue body for a Renovate `changes` verdict (optional)
-#   MAX_ROUNDS           change-request rounds before escalating (default 2)
+#   MAX_ROUNDS           "changes" rounds before escalating (default 2); only rounds
+#                        since the owner's latest PR comment count (review_failures)
 #   PROTECTED_PATHS      whitespace-separated path prefixes that always need the owner
 #                        (default ".github/"; empty turns the check off)
 #   RENOVATE_USES_EXEMPT true | false (default false; review.yml always sets it from
@@ -22,8 +34,11 @@
 #                        work from the review (optional; empty or unset files nothing).
 #                        Agent PRs only: each becomes a needs-triage issue, linked
 #                        from the review comment. Filed only on a terminal review:
-#                        pass, human, or changes that escalates instead of dispatching
-#                        fix. See lib/follow-ups.sh.
+#                        pass, human, changes at MAX_ROUNDS, or changes on a head
+#                        that isn't an issue branch (a changes round below the limit
+#                        on an issue branch files nothing, whether it dispatches fix
+#                        or the PR is held).
+#                        See lib/follow-ups.sh.
 #   GH_TOKEN             Agent App token: pull_requests, issues, checks and actions write
 set -euo pipefail
 # shellcheck source=lib/common.sh
@@ -79,6 +94,9 @@ renovate_uses_only() {
 # code-owner rule doesn't reliably hold them with 0 required approvals, so the
 # check fails and the owner merges after reading the change. The one exception
 # is a Renovate PR that only bumps `uses:` refs (see renovate_uses_only).
+# The override's human verdict is the owner's to merge, not to answer, so it
+# doesn't take the Renovate reply path (agent-waiting, an upgrade issue).
+protected_override=false
 if [[ "$VERDICT" == "pass" && -n "$PROTECTED_PATHS" ]]; then
   files="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename')"
   hit="" hit_prefix=""
@@ -91,7 +109,7 @@ if [[ "$VERDICT" == "pass" && -n "$PROTECTED_PATHS" ]]; then
     if [[ "$KIND" == "renovate" && "${RENOVATE_USES_EXEMPT:-false}" == "true" ]] && renovate_uses_only; then
       SUMMARY="Renovate changes only \`uses:\` refs under ${prefixes[*]}. Review: ${SUMMARY:-passed}"
     else
-      VERDICT=human
+      VERDICT=human protected_override=true
       SUMMARY="Changes $hit_prefix (e.g. $hit), which needs the owner. Review: ${SUMMARY:-passed}"
     fi
   fi
@@ -99,7 +117,7 @@ fi
 
 case "$VERDICT" in
   pass) conclusion=success title="Approved by agent review" ;;
-  changes) conclusion=failure title="Changes requested by agent review" ;;
+  changes) conclusion=failure title="$REVIEW_CHANGES_TITLE" ;;
   human) conclusion=failure title="Needs a human decision" ;;
   # cancelled blocks the merge like failure but isn't counted as a review round.
   error) conclusion=cancelled title="Agent review did not finish" ;;
@@ -109,6 +127,26 @@ esac
 
 # Count earlier rounds before this run adds its own check run.
 prior="$(review_failures "$REPO" "$PR")"
+
+# fix only runs on issue branches (gate.sh pr-fix refuses any other head and
+# only logs a notice), so a `changes` round on an agent PR whose head is another
+# branch goes to the owner instead. Only that round needs the head branch, and it
+# must be known before the follow-ups below decide whether the review is terminal.
+# A failed lookup warns and leaves off_branch empty: fix is dispatched anyway,
+# and the gate still guards it.
+off_branch=""
+if [[ "$VERDICT" == "changes" && "$KIND" == "agent" ]] && ((prior < MAX_ROUNDS)); then
+  if head_branch="$(gh pr view "$PR" -R "$REPO" --json headRefName --jq '.headRefName')" && [[ -n "$head_branch" ]]; then
+    if ! is_issue_branch "$head_branch"; then off_branch="$head_branch"; fi
+  else
+    warn "could not read the head branch of PR #$PR; dispatching fix without checking it is an issue branch"
+  fi
+fi
+
+# Whether a changes verdict goes to the owner instead of fix. Renovate PRs are
+# handled apart (an upgrade issue), so this is only read for the other kinds.
+changes_escalates=0
+if [[ "$KIND" != "agent" || -n "$off_branch" ]] || ((prior >= MAX_ROUNDS)); then changes_escalates=1; fi
 
 comment_url=""
 if [[ -n "${BODY_FILE:-}" && -s "$BODY_FILE" ]]; then
@@ -130,7 +168,7 @@ fi
 terminal=0
 case "$VERDICT" in
   pass | human) terminal=1 ;;
-  changes) if [[ "$KIND" != "agent" ]] || ((prior >= MAX_ROUNDS)); then terminal=1; fi ;;
+  changes) if ((changes_escalates)); then terminal=1; fi ;;
 esac
 if [[ -n "${FOLLOW_UPS_FILE:-}" && -s "$FOLLOW_UPS_FILE" ]]; then
   if [[ "$KIND" != "agent" ]]; then
@@ -138,7 +176,7 @@ if [[ -n "${FOLLOW_UPS_FILE:-}" && -s "$FOLLOW_UPS_FILE" ]]; then
     # Renovate review reads upstream release notes, which are untrusted.
     notice "ignoring review follow-ups on a $KIND PR; only agent PRs file issues"
   elif ((!terminal)); then
-    notice "not filing review follow-ups on a $VERDICT round that dispatches fix; they stay in the review comment"
+    notice "not filing review follow-ups on a $VERDICT round below the limit of $MAX_ROUNDS; they stay in the review comment"
   else
     filed="$(file_follow_ups "$REPO" "$PR" "$HEAD_SHA" "${comment_url:-https://github.com/$REPO/pull/$PR}" "$FOLLOW_UPS_FILE")" ||
       warn "filing follow-ups failed"
@@ -169,6 +207,36 @@ jq -n --arg sha "$HEAD_SHA" --arg c "$conclusion" --arg t "$title" --arg s "$SUM
 
 summary "agent-review on $HEAD_SHA: $conclusion ($VERDICT). Earlier failed rounds: $prior."
 
+# A PR the owner already holds is not ours to act on: the comment and check run
+# above report the verdict, but nothing dispatches a fix, adds a label or pings
+# the owner again. The one exception is auto-merge: a verdict that would
+# escalate on an unheld PR (human, changes on a non-agent PR or an agent PR off
+# an issue branch, or changes at MAX_ROUNDS) still turns it off, so a passing check
+# can't merge a PR whose question the owner hasn't answered. The held path skips
+# escalate's ready-for-human label and issue relabel too: they are part of the
+# re-ping.
+# Read the labels now, not at gate time: an escalation can land while
+# the review runs. A Renovate `changes` verdict files an upgrade issue (deduped
+# by PR URL) rather than acting on the PR, so it is not held back.
+if [[ "$VERDICT" == "human" || ( "$VERDICT" == "changes" && "$KIND" != "renovate" ) ]]; then
+  # A failed read is reported, not fatal: the verdict is already published, and
+  # the follow-up then runs as it did before the hold rule.
+  if ! labels="$(gh pr view "$PR" -R "$REPO" --json labels --jq '.labels[].name')"; then
+    warn "could not read the labels of PR #$PR; not checking whether the owner holds it"
+    labels=""
+  fi
+  if held="$(owner_hold "$labels")"; then
+    msg="PR #$PR: no fix or escalation for the $VERDICT verdict, labelled $held and waiting on the owner"
+    if [[ "$VERDICT" == "human" ]] || ((changes_escalates)); then
+      disable_auto_merge "$REPO" "$PR"
+      msg+="; auto-merge off requested"
+    fi
+    log "$msg"
+    summary "$msg"
+    exit 0
+  fi
+fi
+
 case "$VERDICT" in
   pass) exit 0 ;;
   error)
@@ -176,7 +244,10 @@ case "$VERDICT" in
     exit 0
     ;;
   human)
-    escalate "$REPO" "$PR" "agent review needs a human decision on this PR: $SUMMARY"
+    # Only the model's own human verdict gets the Renovate reply path.
+    reply=reply
+    [[ "$protected_override" == "true" ]] && reply=""
+    escalate "$REPO" "$PR" "agent review needs a human decision on this PR: $SUMMARY" "$reply"
     ;;
   changes)
     if [[ "$KIND" == "renovate" ]]; then
@@ -200,6 +271,8 @@ case "$VERDICT" in
       escalate "$REPO" "$PR" "agent review requested changes on this $KIND PR: $SUMMARY"
     elif ((prior >= MAX_ROUNDS)); then
       escalate "$REPO" "$PR" "agent review still requests changes after $prior fix rounds: $SUMMARY"
+    elif [[ -n "$off_branch" ]]; then
+      escalate "$REPO" "$PR" "agent review requested changes on this PR, which is on $off_branch; fix only runs on issue branches (agent/<issue-number>-<slug>): $SUMMARY"
     else
       dispatch "$REPO" fix "$PR" review
       summary "Dispatched fix (round $((prior + 1)) of $MAX_ROUNDS)."
