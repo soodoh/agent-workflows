@@ -140,8 +140,10 @@ done
 
 # behind_skip JSON: print why a BEHIND PR may not be updated yet, or nothing.
 # Only the latest run of each check counts: a workflow run superseded on the
-# same commit leaves a stale CANCELLED run beside the newer one. A queued run
-# has no startedAt yet and counts as the latest.
+# same commit leaves a stale CANCELLED run beside the newer one. A check run
+# that isn't COMPLETED counts as the latest, whatever its startedAt is, so a
+# re-run that is still waiting hides the older result; among completed runs the
+# latest startedAt wins.
 behind_skip() {
   jq -r '
     def green: (.__typename == "CheckRun" and .status == "COMPLETED"
@@ -149,7 +151,7 @@ behind_skip() {
                or (.__typename == "StatusContext" and .state == "SUCCESS");
     def name: .name // .context;
     ([.statusCheckRollup // [] | group_by([.workflowName // "", name])[]
-      | max_by(.startedAt // "9999")]) as $checks
+      | max_by([(.__typename == "CheckRun" and .status != "COMPLETED"), (.startedAt // "")])]) as $checks
     | if .isDraft then "draft"
       elif .autoMergeRequest == null then "auto-merge is off"
       elif any($checks[]; name == "agent-review") | not then "no agent-review check"

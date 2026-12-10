@@ -1,0 +1,3 @@
+match: api repos/soodoh/example/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs?check_name=agent-review&filter=all&per_page=100 --jq *
+---
+{"check_runs":[{"id":9,"conclusion":"success","app":{"slug":"github-actions"}}]}

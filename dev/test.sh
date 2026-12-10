@@ -832,6 +832,212 @@ t_find_conflicts_dry_run_logs_the_unresolved_count() {
   expect_no_call 'pr comment *'
 }
 
+## find-conflicts.sh up-to-date pass (#192)
+
+# The fixtures share dev/fixtures/find-conflicts-behind-prs: one pr-view per PR
+# number (11 draft, 12 auto-merge off, 13 agent-waiting, 14 ready-for-human,
+# 15 no agent-review, 16 failed agent-review, 17 stale CANCELLED run beside a
+# newer SUCCESS, 18 and 19 a queued re-run beside an older SUCCESS with a null
+# and a 0001-01-01 startedAt, 20 to 23 ready, 24 not BEHIND) and the
+# update-branch results (21 fails, the others succeed). Each case adds its own
+# pr-list, in a directory named for the scenario.
+behind_case() {
+  fixtures "find-conflicts-behind-$1" find-conflicts-behind-prs
+  shift
+  run scripts/find-conflicts.sh REPO=soodoh/example "$@"
+  expect_status 0
+}
+
+# expect_not_updated PR REASON: the PR was left alone and the run says why.
+expect_not_updated() {
+  expect_stderr "#$1 is behind its base; not updated: $2"
+  expect_no_call 'pr update-branch *'
+  expect_output 'updated='
+  has_line "$CASE_DIR/summary" 'Agent PR brought up to date with its base: none' ||
+    fail "summary does not say none"
+}
+
+t_find_conflicts_behind_skips_draft() {
+  behind_case draft
+  expect_not_updated 11 draft
+}
+
+t_find_conflicts_behind_skips_auto_merge_off() {
+  behind_case auto-merge-off
+  expect_not_updated 12 'auto-merge is off'
+}
+
+t_find_conflicts_behind_skips_pr_held_by_agent_waiting() {
+  behind_case held-waiting
+  expect_stderr 'PR #13 skipped: behind its base but labelled agent-waiting, waiting on the owner'
+  expect_no_call 'pr update-branch *'
+  expect_output 'updated='
+  has_line "$CASE_DIR/summary" 'Skipped, waiting on the owner: #13 (agent-waiting)' ||
+    fail "skip not reported in the step summary"
+}
+
+t_find_conflicts_behind_skips_pr_held_by_ready_for_human() {
+  behind_case held-human
+  expect_stderr 'PR #14 skipped: behind its base but labelled ready-for-human, waiting on the owner'
+  expect_no_call 'pr update-branch *'
+  expect_output 'updated='
+  has_line "$CASE_DIR/summary" 'Skipped, waiting on the owner: #14 (ready-for-human)' ||
+    fail "skip not reported in the step summary"
+}
+
+t_find_conflicts_behind_skips_pr_without_agent_review() {
+  behind_case no-review
+  expect_not_updated 15 'no agent-review check'
+}
+
+t_find_conflicts_behind_skips_failed_agent_review() {
+  behind_case failed-review
+  expect_not_updated 16 'checks not green: agent-review'
+}
+
+# A superseded run leaves a CANCELLED run beside the newer one of the same
+# check; only the latest counts.
+t_find_conflicts_behind_ignores_stale_cancelled_run() {
+  behind_case stale-cancelled
+  expect_call 'pr update-branch 17 -R soodoh/example'
+  expect_output 'updated=17'
+  has_line "$CASE_DIR/summary" 'Agent PR brought up to date with its base: #17' ||
+    fail "summary does not name #17"
+}
+
+# A queued re-run beside an older SUCCESS is not green, whatever startedAt the
+# queued run reports (null, or the zero time).
+t_find_conflicts_behind_queued_rerun_with_null_start_is_not_green() {
+  behind_case queued-null
+  expect_not_updated 18 'checks not green: agent-review'
+}
+
+t_find_conflicts_behind_queued_rerun_with_zero_start_is_not_green() {
+  behind_case queued-epoch
+  expect_not_updated 19 'checks not green: agent-review'
+}
+
+t_find_conflicts_behind_dry_run_names_the_pr_but_does_not_update() {
+  behind_case dry-run DRY_RUN=1
+  expect_no_call 'pr update-branch *'
+  expect_output 'updated=20'
+  expect_stderr '#20 is behind its base and ready: would update the branch'
+  has_line "$CASE_DIR/summary" 'Agent PR brought up to date with its base: #20 (dry run)' ||
+    fail "summary does not name #20 as a dry run"
+}
+
+t_find_conflicts_behind_failed_update_tries_the_next_candidate_only() {
+  behind_case update-fails
+  expect_stderr '::warning::could not update the branch of #21: GraphQL: merge conflict between base and head (updateBranch)'
+  expect_call 'pr update-branch 21 -R soodoh/example'
+  expect_call 'pr update-branch 22 -R soodoh/example'
+  expect_no_call 'pr update-branch 23 *'
+  expect_call_count 2 'pr update-branch *'
+  expect_output 'updated=22'
+}
+
+t_find_conflicts_behind_with_no_behind_pr_updates_nothing() {
+  behind_case none
+  expect_no_call 'pr update-branch *'
+  expect_output 'updated='
+  expect_output 'conflicting='
+  has_line "$CASE_DIR/summary" 'Agent PR brought up to date with its base: none' ||
+    fail "summary does not say none"
+}
+
+## carry-review.sh publish (#192)
+
+carry_from=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+carry_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+carry_env=(REPO=soodoh/example "HEAD_SHA=$carry_head" "FROM=$carry_from")
+
+# expect_stdout_only_key_values: every stdout line is a key=value line, so
+# nothing else (such as gh's response body) can break the step's outputs.
+expect_stdout_only_key_values() {
+  local bad
+  bad="$(grep -vE '^[a-z_]+=' "$CASE_DIR/stdout" || true)"
+  [[ -z "$bad" ]] || fail "stdout has lines that are not key=value: $(tr '\n' '|' <<<"$bad")"
+}
+
+# expect_not_carried REASON: no check run was posted and the run says carry=false with REASON.
+expect_not_carried() {
+  expect_status 0
+  expect_output 'carry=false'
+  expect_output "reason=$1"
+  expect_no_call 'api -X POST *'
+  expect_stdout_only_key_values
+}
+
+t_carry_publish_posts_the_carried_check_run() {
+  fixtures carry-publish-success carry-publish-post
+  script_args=(publish)
+  run scripts/carry-review.sh "${carry_env[@]}"
+  expect_status 0
+  expect_output 'carry=true'
+  expect_output "reason=agent-review carried over from $carry_from"
+  expect_call_count 1 'api -X POST *'
+  expect_call_count 1 'api -X POST repos/soodoh/example/check-runs *'
+  expect_call "api -X POST repos/soodoh/example/check-runs --input - <<< {\\n  \"name\": \"agent-review\",\\n  \"head_sha\": \"$carry_head\",\\n  \"status\": \"completed\",\\n  \"conclusion\": \"success\",\\n  \"output\": {\\n    \"title\": \"Carried over from aaaaaaaaaaaa\",\\n    \"summary\": \"This commit only merges the base branch into $carry_from, which passed agent review, and the PR's own diff is unchanged, so the review was not run again.\"\\n  }\\n}"
+  has_line "$CASE_DIR/summary" "agent-review carried over from $carry_from to $carry_head: *" ||
+    fail "carry not reported in the step summary"
+}
+
+# gh prints the new check run's URL; it must not reach the step's outputs.
+t_carry_publish_stdout_holds_only_key_value_lines() {
+  fixtures carry-publish-success carry-publish-post
+  script_args=(publish)
+  run scripts/carry-review.sh "${carry_env[@]}"
+  expect_status 0
+  expect_output 'carry=true'
+  expect_stdout_only_key_values
+}
+
+t_carry_publish_does_not_carry_a_failed_review() {
+  fixtures carry-publish-failure
+  script_args=(publish)
+  run scripts/carry-review.sh "${carry_env[@]}"
+  expect_not_carried "the latest agent-review from soodoh-agent on $carry_from is failure, not success"
+}
+
+t_carry_publish_does_not_carry_a_cancelled_review() {
+  fixtures carry-publish-cancelled
+  script_args=(publish)
+  run scripts/carry-review.sh "${carry_env[@]}"
+  expect_not_carried "the latest agent-review from soodoh-agent on $carry_from is cancelled, not success"
+}
+
+t_carry_publish_ignores_a_review_from_another_app() {
+  fixtures carry-publish-other-app
+  script_args=(publish)
+  run scripts/carry-review.sh "${carry_env[@]}"
+  expect_not_carried "the latest agent-review from soodoh-agent on $carry_from is none, not success"
+}
+
+t_carry_publish_does_not_carry_when_there_is_no_review() {
+  fixtures carry-publish-absent
+  script_args=(publish)
+  run scripts/carry-review.sh "${carry_env[@]}"
+  expect_not_carried "the latest agent-review from soodoh-agent on $carry_from is none, not success"
+}
+
+t_carry_publish_read_failure_means_no_carry() {
+  fixtures carry-publish-read-fails
+  script_args=(publish)
+  run scripts/carry-review.sh "${carry_env[@]}"
+  expect_not_carried "an error occurred in publish"
+}
+
+t_carry_publish_post_failure_means_no_carry() {
+  fixtures carry-publish-success carry-publish-post-fails
+  script_args=(publish)
+  run scripts/carry-review.sh "${carry_env[@]}"
+  expect_status 0
+  expect_output 'carry=false'
+  expect_output 'reason=an error occurred in publish'
+  expect_call_count 1 'api -X POST *'
+  expect_stdout_only_key_values
+}
+
 ## dev/check-prompt-paths.sh
 
 # prompt_paths LINE...: run the check on fixture prompt text, one line per

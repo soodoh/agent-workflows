@@ -1,0 +1,4 @@
+match: pr update-branch 21 -R soodoh/example
+exit: 1
+stderr: GraphQL: merge conflict between base and head (updateBranch)
+---
