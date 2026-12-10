@@ -11,6 +11,9 @@
 #   MAX_ROUNDS           change-request rounds before escalating (default 2)
 #   PROTECTED_PATHS      space-separated path prefixes that always need the owner
 #                        (default ".github/"; empty turns the check off)
+#   RENOVATE_USES_EXEMPT true (default) | false. When true, a passing Renovate PR
+#                        whose only changes under PROTECTED_PATHS are `uses:` lines
+#                        skips the protected-paths override
 #   GH_TOKEN             Agent App token: pull_requests, issues, checks and actions write
 set -euo pipefail
 # shellcheck source=lib/common.sh
@@ -21,22 +24,47 @@ MAX_ROUNDS="${MAX_ROUNDS:-2}"
 SUMMARY="${SUMMARY:-}"
 PROTECTED_PATHS="${PROTECTED_PATHS-.github/}"
 
+# True when every changed file under a protected prefix is a modified file whose
+# added and removed lines are all `uses:` lines (a key alone or a list item,
+# optionally followed by a `# ...` comment), as in a Renovate action bump. The
+# diff decides, not the model. Fails closed: a protected file with no patch
+# (binary, too large, pure rename), a rename, or any error reading the files
+# returns false.
+renovate_uses_only() {
+  local pages
+  pages="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[]' | jq -s '.')" || return 1
+  jq -e --arg prefixes "$PROTECTED_PATHS" '
+    ($prefixes | split(" ") | map(select(length > 0))) as $p
+    | "^[+-]\\s*(-\\s+)?uses:\\s+[^\\s#]+(\\s+#.*)?$" as $uses
+    | [.[] | select(.filename as $f | any($p[]; . as $x | $f | startswith($x)))] as $protected
+    | ($protected | length) > 0
+      and all($protected[];
+        .status == "modified"
+        and ((.patch // "") | length) > 0
+        and (.patch | split("\n") | all(.[]; (test("^[+-]") | not) or test($uses))))
+  ' <<<"$pages" >/dev/null
+}
+
 # A passing review can't merge changes to protected paths: the ruleset's
 # code-owner rule doesn't reliably hold them with 0 required approvals, so the
-# check fails and the owner merges after reading the change.
+# check fails and the owner merges after reading the change. The one exception
+# is a Renovate PR that only bumps `uses:` refs (see renovate_uses_only).
 if [[ "$VERDICT" == "pass" && -n "$PROTECTED_PATHS" ]]; then
   files="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename')"
+  hit="" hit_prefix=""
   for prefix in $PROTECTED_PATHS; do
-    hit=""
     while IFS= read -r file; do
-      if [[ "$file" == "$prefix"* ]]; then hit="$file" && break; fi
+      if [[ "$file" == "$prefix"* ]]; then hit="$file" hit_prefix="$prefix" && break 2; fi
     done <<<"$files"
-    if [[ -n "$hit" ]]; then
-      VERDICT=human
-      SUMMARY="Changes $prefix (e.g. $hit), which needs the owner. Review: ${SUMMARY:-passed}"
-      break
-    fi
   done
+  if [[ -n "$hit" ]]; then
+    if [[ "$KIND" == "renovate" && "${RENOVATE_USES_EXEMPT:-true}" == "true" ]] && renovate_uses_only; then
+      SUMMARY="Renovate changes only \`uses:\` refs under $PROTECTED_PATHS. Review: ${SUMMARY:-passed}"
+    else
+      VERDICT=human
+      SUMMARY="Changes $hit_prefix (e.g. $hit), which needs the owner. Review: ${SUMMARY:-passed}"
+    fi
+  fi
 fi
 
 case "$VERDICT" in

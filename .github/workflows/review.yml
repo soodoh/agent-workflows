@@ -20,6 +20,10 @@ on:
         description: Space-separated path prefixes whose changes always need the owner (the check fails with ready-for-human). Empty turns this off.
         type: string
         default: .github/
+      renovate-uses-exemption:
+        description: Let a passing Renovate PR skip the protected-paths check when its only changes under those paths are `uses:` lines (action version bumps). Set false to always send such PRs to the owner.
+        type: boolean
+        default: true
     secrets:
       AGENT_APP_PRIVATE_KEY:
         required: false
@@ -215,6 +219,7 @@ jobs:
           KIND: ${{ needs.gate.outputs.kind }}
           MAX_ROUNDS: ${{ inputs.max-rounds }}
           PROTECTED_PATHS: ${{ inputs.protected-paths }}
+          RENOVATE_USES_EXEMPT: ${{ inputs.renovate-uses-exemption }}
           CLAUDE_OUTCOME: ${{ needs.review.outputs.session-outcome }}
           RESULT: ${{ needs.review.outputs.structured-output }}
         run: |

@@ -115,6 +115,7 @@ jobs:
       id-token: write
     with:
       number: ${{ github.event.pull_request.number || inputs.number }}
+      renovate-uses-exemption: false # the owner reads every change to this repo's workflows
     secrets: inherit
 
   fix:
