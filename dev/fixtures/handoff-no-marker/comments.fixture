@@ -1,0 +1,5 @@
+match: api --paginate repos/soodoh/example/issues/7/comments?per_page=100 --jq *
+---
+[
+ {"user": {"login": "soodoh-agent[bot]"}, "body": "<!-- agent:conflict-fix --> abc123 base=fff9999\nThis PR conflicts with its base. Dispatched a rebase, attempt 1 of 2."}
+]

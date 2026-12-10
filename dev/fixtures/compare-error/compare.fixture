@@ -1,0 +1,4 @@
+match: api repos/soodoh/example/compare/main...abc123 --jq .behind_by
+exit: 1
+stderr: gh: HTTP 502
+---

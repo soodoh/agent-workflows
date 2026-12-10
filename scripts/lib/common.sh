@@ -179,15 +179,17 @@ open_blockers() {
 }
 
 # pr_view_settled REPO NUMBER [FIELDS]: print the PR as JSON with `mergeable`
-# plus the comma-separated extra FIELDS, once GitHub has computed mergeability.
-# GitHub computes it lazily and reads UNKNOWN until then, so this asks again up
-# to MERGEABLE_TRIES times (default 12), MERGEABLE_WAIT seconds apart (default
-# 5). After the last try it prints the PR with mergeable still UNKNOWN.
+# plus the comma-separated extra FIELDS, once GitHub has computed mergeability
+# (and the merge state, when FIELDS has mergeStateStatus: the two can settle at
+# different times). GitHub computes them lazily and reads UNKNOWN until then,
+# so this asks again up to MERGEABLE_TRIES times (default 12), MERGEABLE_WAIT
+# seconds apart (default 5). After the last try it prints the PR with the field
+# still UNKNOWN.
 pr_view_settled() {
   local json tries=0
   while :; do
     json="$(gh pr view "$2" -R "$1" --json "mergeable${3:+,$3}")"
-    [[ "$(jq -r '.mergeable' <<<"$json")" != "UNKNOWN" ]] && break
+    jq -e '.mergeable != "UNKNOWN" and (.mergeStateStatus // "" | . != "UNKNOWN")' <<<"$json" >/dev/null && break
     ((++tries >= ${MERGEABLE_TRIES:-12})) && break
     sleep "${MERGEABLE_WAIT:-5}"
   done
@@ -498,6 +500,9 @@ CI_FIX_MARKER="<!-- agent:ci-fix -->"
 RETRO_MARKER="<!-- agent:retro-reviewed -->"
 # Posted on a PR after each conflict fix is dispatched; the head SHA follows it.
 CONFLICT_FIX_MARKER="<!-- agent:conflict-fix -->"
+# Added to that marker line when the sweep sent a PR to fix because GitHub
+# refused `gh pr update-branch` over workflow changes (not because it conflicts).
+CONFLICT_FIX_KIND_WORKFLOW="kind=workflow"
 # Posted on an issue when an implement run ends without a PR.
 NO_PR_MARKER="<!-- agent:no-pr -->"
 # Posted on an issue or PR when agent setup fails (scripts/report-setup-failure.sh).
@@ -513,4 +518,36 @@ ci_fix_attempts() {
   gh api --paginate "repos/$1/issues/$2/comments?per_page=100" \
     --jq ".[] | select(.user.login == \"$AGENT_BOT\" and (.body | contains(\"$CI_FIX_MARKER\"))) | .id" |
     wc -l | tr -d ' '
+}
+
+# workflow_handoff REPO PR SHA: whether the sweep sent PR to fix for a rebase
+# at head SHA because GitHub refused to merge workflow changes in (its marker
+# comment for SHA carries CONFLICT_FIX_KIND_WORKFLOW). Status 0: yes, 1: no,
+# 2: the comments couldn't be read.
+workflow_handoff() {
+  local markers
+  markers="$(marker_comments "$1" "$2" "$CONFLICT_FIX_MARKER")" || return 2
+  markers="$(grep -F -- "$3" <<<"$markers" || true)"
+  grep -qF -- "$CONFLICT_FIX_KIND_WORKFLOW" <<<"$markers"
+}
+
+# handoff_needs_rebase REPO PR SHA BASE: whether a MERGEABLE PR still needs the
+# rebase its conflict fix is for. Mainly a PR the sweep handed to fix over
+# workflow changes does, and then only while its head SHA is behind BASE (the base
+# branch) by the commits, not by the merge state, which also reads BLOCKED,
+# UNSTABLE or DRAFT for a PR that is behind. Any other conflict fix whose
+# comments can be read keeps the rule that MERGEABLE needs nothing. Fails open:
+# when the comparison can't be read, or SHA or BASE is empty, it says yes, so
+# the session runs and a hand-off isn't left BEHIND for good. When the
+# comments can't be read, the comparison decides: the PR might be a hand-off,
+# so it counts only while it is behind, and an up-to-date PR needs nothing.
+handoff_needs_rebase() {
+  local rc=0 behind_by
+  [[ -n "$3" ]] || return 0
+  workflow_handoff "$1" "$2" "$3" || rc=$?
+  if ((rc == 1)); then return 1; fi
+  if [[ -z "$4" ]]; then return 0; fi
+  behind_by="$(gh api "repos/$1/compare/$4...$3" --jq .behind_by 2>/dev/null)" || return 0
+  [[ "$behind_by" =~ ^[0-9]+$ ]] || return 0
+  ((behind_by > 0))
 }

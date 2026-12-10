@@ -150,15 +150,25 @@ jobs:
     permissions: {}
     secrets: inherit
 
+  # A merged PR by anyone but the agent (Renovate, the owner) runs only the
+  # conflict and up-to-date sweep. Agent PR merges reach the sweep through
+  # issues: closed, not through this clause. A non-agent PR usually closes no
+  # issue; when one does (an owner PR with `Closes #N`), both sweeps run, one
+  # after the other in the agent-unblock-<repo> queue.
   unblock:
     if: >-
       (github.event_name == 'issues' && github.event.action == 'closed') ||
+      (github.event_name == 'pull_request_target' &&
+       github.event.action == 'closed' &&
+       github.event.pull_request.merged == true &&
+       github.event.pull_request.user.login != vars.AGENT_BOT_LOGIN) ||
       (github.event_name == 'schedule' && github.event.schedule == '17 7 * * *') ||
       (github.event_name == 'workflow_dispatch' && github.event.inputs.task == 'sweep')
     uses: soodoh/agent-workflows/.github/workflows/unblock.yml@main
     permissions: {}
     with:
       closed: ${{ github.event_name == 'issues' && format('{0}', github.event.issue.number) || '' }}
+      conflicts-only: ${{ github.event_name == 'pull_request_target' }}
       limit: ${{ github.event_name == 'issues' && 3 || 5 }}
     secrets: inherit
 
