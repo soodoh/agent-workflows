@@ -1730,6 +1730,15 @@ t_find_conflicts_unknown_reads_share_one_wait_budget() {
   expect_output 'conflicting='
 }
 
+# A carry check that ended green (review.yml's carry jobs no longer fail on a
+# failed step) doesn't hold the PR back.
+t_find_conflicts_behind_updates_a_pr_with_green_carry_checks() {
+  fixtures find-conflicts-behind-carry
+  run scripts/find-conflicts.sh REPO=soodoh/example
+  expect_status 0
+  expect_call 'pr update-branch 25 -R soodoh/example'
+  expect_output 'updated=25'
+}
 
 ## check-conflict.sh and conflict-fix-result.sh with a behind PR (#107)
 #
