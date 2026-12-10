@@ -178,10 +178,17 @@ closing_issues() {
 
 # escalate REPO PR MESSAGE: hand a PR (and the issues it closes) to the owner.
 escalate() {
-  local repo="$1" pr="$2" message="$3" issue
+  local repo="$1" pr="$2" message="$3" issue auto err
   gh pr edit "$pr" -R "$repo" --add-label "$LABEL_HUMAN" || warn "could not label PR #$pr"
-  if ! gh pr merge "$pr" -R "$repo" --disable-auto 2>/dev/null; then
-    log "auto-merge was not enabled on #$pr, or could not be disabled"
+  # Skip --disable-auto only when the PR is known to have no auto-merge request;
+  # if the read fails, try to turn it off anyway.
+  auto="$(gh pr view "$pr" -R "$repo" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null || true)"
+  if [[ "$auto" == "false" ]]; then
+    log "auto-merge is not enabled on #$pr"
+  elif ! err="$(gh pr merge "$pr" -R "$repo" --disable-auto 2>&1)"; then
+    err="${err//$'\n'/ }"
+    warn "could not turn off auto-merge on #$pr: $err"
+    summary "- Auto-merge may still be on for $repo#$pr: turning it off failed ($err)"
   fi
   while read -r issue; do
     [[ -n "$issue" ]] || continue
