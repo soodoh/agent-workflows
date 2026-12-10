@@ -170,6 +170,18 @@ jq -n --arg sha "$HEAD_SHA" --arg c "$conclusion" --arg t "$title" --arg s "$SUM
 
 summary "agent-review on $HEAD_SHA: $conclusion ($VERDICT). Earlier failed rounds: $prior."
 
+# A PR the owner already holds is not ours to act on: the comment and check run
+# above report the verdict, but nothing dispatches a fix or pings the owner
+# again. Read the labels now, not at gate time: an escalation can land while
+# the review runs.
+if [[ "$VERDICT" == "human" || "$VERDICT" == "changes" ]]; then
+  if held="$(owner_hold "$(gh pr view "$PR" -R "$REPO" --json labels --jq '.labels[].name')")"; then
+    log "PR #$PR: no follow-up for the $VERDICT verdict, labelled $held and waiting on the owner"
+    summary "PR #$PR: no follow-up for the $VERDICT verdict, labelled $held and waiting on the owner"
+    exit 0
+  fi
+fi
+
 case "$VERDICT" in
   pass) exit 0 ;;
   error)
