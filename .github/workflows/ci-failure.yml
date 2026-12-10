@@ -1,7 +1,10 @@
 name: ci-failure
 
-# CI failed on an agent/* branch: dispatch fix, at most twice per PR (counted
-# by marker comments), then hand the PR to the owner.
+# CI failed on an agent/<issue-number>-<slug> branch: dispatch fix, at most
+# max-attempts times per PR (counted by marker comments), then hand the PR to
+# the owner. A failure on any other agent/* branch is skipped with a notice
+# (scripts/ci-failure.sh): no marker, no fix, no escalation. The failing check
+# stays on the PR for the owner.
 
 on:
   workflow_call:
