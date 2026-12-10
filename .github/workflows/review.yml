@@ -199,7 +199,7 @@ jobs:
         with:
           client-id: ${{ vars.AGENT_APP_ID }}
           private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
-          permission-contents: read
+          permission-contents: write
           permission-pull-requests: write
           permission-issues: write
           permission-checks: write

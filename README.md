@@ -86,7 +86,7 @@ One App, `soodoh-agent` (bot login `soodoh-agent[bot]`, kept in `vars.AGENT_BOT_
 | triage | issues: write; contents, pull_requests: read |
 | to-tickets | issues: write; contents, pull_requests: read |
 | review session | contents, issues, pull_requests: read |
-| review publish job | pull_requests, issues, checks, actions: write; contents: read |
+| review publish job | contents, pull_requests, issues, checks, actions: write |
 | ci-failure | contents, issues, pull_requests, actions: write |
 | respond | issues, actions: write; pull_requests: read |
 | unblock | actions, contents, issues, pull_requests: write |
