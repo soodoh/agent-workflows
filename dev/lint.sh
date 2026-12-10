@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the CI checks locally: shellcheck, a check that the scripts are committed
-# executable, actionlint and zizmor, at the versions pinned in
+# executable, a check for leftover merge-conflict markers, actionlint and zizmor, at the versions pinned in
 # .github/workflows/ci.yml, then the dev/test.sh regression tests (its
 # prompt-path check needs mikefarah's yq, which dev/yq-path.sh installs the same
 # way when it isn't on PATH).
@@ -10,8 +10,8 @@
 #
 # Usage: dev/lint.sh [shellcheck]
 # With no argument it runs every check. The "shellcheck" argument runs only that
-# check and the file-mode check; CI's step of that name calls it, so the file
-# list below is the only one.
+# check, the file-mode check and the conflict-marker check; CI's step of that
+# name calls it, so the file list below is the only one.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -43,6 +43,25 @@ if ((${#not_executable[@]})); then
   echo "fix: git update-index --chmod=+x <path>, or chmod +x <path> then git add <path>" >&2
   exit 1
 fi
+
+# A leftover merge-conflict marker in any tracked file fails. These are the lines
+# git writes: seven "<" or ">" followed by a space or the end of the line, and a
+# line of exactly seven "=". dev/lint.sh is excluded because it holds the
+# pattern. git grep exits 0 when it finds a marker, 1 when it finds none, and
+# anything else on an error, so read the status instead of letting set -e act.
+echo "conflict markers"
+status=0
+markers="$(git grep -nIE '^(<{7}|>{7})( |$)|^={7}$' -- . ':!dev/lint.sh')" || status=$?
+case "$status" in
+  0)
+    echo "conflict markers found (path:line:text):" >&2
+    printf '  %s\n' "$markers" >&2
+    echo "fix: resolve the conflict and remove the marker lines" >&2
+    exit 1
+    ;;
+  1) ;;
+  *) echo "conflict markers: git grep failed with status $status" >&2; exit 1 ;;
+esac
 
 [[ "$mode" == all ]] || exit 0
 
