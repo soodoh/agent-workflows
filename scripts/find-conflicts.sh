@@ -9,6 +9,9 @@
 # right after a merge, when every open PR reads UNKNOWN, so it asks again for up
 # to about a minute before leaving a PR for the next run.
 #
+# A PR labelled ready-for-human or agent-waiting is skipped and reported: the
+# owner already holds it, so no marker, no fix and no second escalation.
+#
 # Environment:
 #   REPO           owner/name
 #   MAX_ATTEMPTS   default 2
@@ -25,12 +28,12 @@ MAX_ATTEMPTS="${MAX_ATTEMPTS:-2}"
 prs="$(gh pr list -R "$REPO" --state open --author "app/$(agent_app_slug)" --limit 100 \
   --json number,headRefName --jq '.[] | select(.headRefName | startswith("agent/")) | .number')"
 
-# Print the PR's mergeable state, head and draft flag once GitHub has computed
+# Print the PR's mergeable state, head, draft flag and labels once GitHub has computed
 # mergeability, or as UNKNOWN after the last try.
 pr_state() {
   local json tries=0
   while :; do
-    json="$(gh pr view "$1" -R "$REPO" --json mergeable,headRefOid,isDraft)"
+    json="$(gh pr view "$1" -R "$REPO" --json mergeable,headRefOid,isDraft,labels)"
     [[ "$(jq -r '.mergeable' <<<"$json")" != "UNKNOWN" ]] && break
     ((++tries >= ${MERGEABLE_TRIES:-12})) && break
     sleep "${MERGEABLE_WAIT:-5}"
@@ -39,11 +42,17 @@ pr_state() {
 }
 
 conflicting=()
+skipped=()
 for pr in $prs; do
   json="$(pr_state "$pr")"
   [[ "$(jq -r '.mergeable' <<<"$json")" == "UNKNOWN" ]] && log "#$pr: mergeability still UNKNOWN; left for the next run"
   [[ "$(jq -r '.mergeable' <<<"$json")" == "CONFLICTING" ]] || continue
   [[ "$(jq -r '.isDraft' <<<"$json")" == "false" ]] || continue
+  if held="$(owner_hold "$(jq -r '.labels[].name' <<<"$json")")"; then
+    log "PR #$pr skipped: labelled $held, waiting on the owner"
+    skipped+=("#$pr ($held)")
+    continue
+  fi
   sha="$(jq -r '.headRefOid' <<<"$json")"
   markers="$(marker_comments "$REPO" "$pr" "$CONFLICT_FIX_MARKER")"
   if grep -qF "$sha" <<<"$markers"; then
@@ -67,3 +76,4 @@ done
 
 out conflicting "${conflicting[*]:-}"
 summary "Conflicting agent PRs: ${conflicting[*]:-none}$([[ "${DRY_RUN:-}" == "1" ]] && echo ' (dry run)')"
+((${#skipped[@]} == 0)) || summary "Skipped, waiting on the owner: ${skipped[*]}"

@@ -11,8 +11,10 @@ issue labelled ready-for-agent ─┬─> to-tickets (specs) ──> draft, agen
 PR by the agent App or Renovate ──> review ──> agent-review check run (success | failure)
                                               └─ failure ──> fix (2 rounds) ──> ready-for-human
 CI fails on an agent/* branch ──> ci-failure ──> fix (2 attempts) ──> ready-for-human
+                                                 (skips PRs labelled ready-for-human or agent-waiting)
 issue closed / daily sweep ──> unblock ──> implement for issues with no open blockers
                            └─> fix (rebase) for agent PRs that conflict with main
+                               (skips PRs labelled ready-for-human or agent-waiting)
 owner comments on an agent-waiting thread ──> respond ──> re-runs the waiting stage
 agent PR closed ──> pr-closed ──> issue closed (completed if merged, not planned if closed unmerged)
 10 run notes, or one a week old ──> retro ──> issues labelled retro + needs-triage
@@ -27,8 +29,8 @@ manual ──> smoke
 | `respond.yml` | owner comment on an `agent-waiting` issue or PR | none | Removes `agent-waiting` and dispatches the waiting stage |
 | `review.yml` | `pull_request_target` on PRs by the agent App's bot (`vars.AGENT_BOT_LOGIN`) or `renovate[bot]` | Opus, high | `/code-review` of the diff only, PR comment, `agent-review` check run |
 | `fix.yml` | dispatch `task=fix` with `reason=review\|ci\|owner\|conflict` | Sonnet, high (Opus with `model:opus`) | Push follow-up commits to the agent PR (a rebase for `conflict`); runs in its own queue, beside implement |
-| `ci-failure.yml` | `workflow_run` of CI, failed, on `agent/*` | none | Dispatches `fix` (max 2 per PR), then escalates |
-| `unblock.yml` | `issues: closed`, daily schedule, or dispatch `task=sweep` | none | Dispatches `implement` for unblocked issues (3 per close, 5 per sweep), and `fix` with `reason=conflict` for agent PRs that conflict with their base (once per head commit, 2 attempts, then `ready-for-human`) |
+| `ci-failure.yml` | `workflow_run` of CI, failed, on `agent/*` | none | Dispatches `fix` (max 2 per PR), then escalates; skips PRs labelled `ready-for-human` or `agent-waiting` |
+| `unblock.yml` | `issues: closed`, daily schedule, or dispatch `task=sweep` | none | Dispatches `implement` for unblocked issues (3 per close, 5 per sweep), and `fix` with `reason=conflict` for agent PRs that conflict with their base (once per head commit, 2 attempts, then `ready-for-human`); skips PRs labelled `ready-for-human` or `agent-waiting` |
 | `retro.yml` | each run-notes comment, daily schedule, or dispatch `task=retro` | Opus, high (only when due) | `/retro` on the activity since the last retro once 10 run notes are pending or the oldest is 7 days old (dispatch always runs), files issues, then marks the notes it reviewed |
 | `pr-closed.yml` | `pull_request_target: closed` on a PR by the agent App | none | Closes the PR's issue (from `agent/<n>-…`): completed if merged; not planned, with a comment and the agent labels removed, if someone other than the App closed it unmerged. Otherwise the daily sweep would implement the issue again |
 | `smoke.yml` | dispatch `task=smoke` | Haiku | End-to-end setup check, results in the step summary |
