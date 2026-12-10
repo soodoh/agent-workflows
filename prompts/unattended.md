@@ -24,6 +24,7 @@ The session ends as soon as you stop, so finish every step before your final mes
 - Follow the repo's `AGENTS.md`, including its changeset and verification rules.
 - Write commit messages without `Co-authored-by` or `Generated with` trailers.
 - Don't edit `.github/` unless the issue asks for it.
+- Never push a workflow to a branch you won't open a PR from. The one exception is a probe, and only when the issue asks for `.github/` changes: in `soodoh/agent-workflows` only (never `openfit`, `openbudget` or `openstudy`), on an `agent/<n>-probe` branch. It must declare top-level `permissions: {}` with no job-level `permissions:`, trigger only on `push` to that branch, use no `environment`, secrets, `id-token` or job-level `uses:`, and set `timeout-minutes` on every job. Delete the branch in the same session and link its run URLs in your run notes.
 
 ## Where to file issues
 
