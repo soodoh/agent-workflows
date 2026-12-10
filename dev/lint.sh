@@ -10,8 +10,9 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-case "${1:-all}" in
-  all | shellcheck) mode="${1:-all}" ;;
+case "${1-}" in
+  "") mode=all ;;
+  shellcheck) mode=shellcheck ;;
   *) echo "usage: dev/lint.sh [shellcheck]" >&2; exit 2 ;;
 esac
 
