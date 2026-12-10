@@ -10,7 +10,7 @@
 # fix only runs on agent/* branches, so a changes verdict below MAX_ROUNDS on an
 # agent PR on any other branch (for example skills-sync) goes to the owner
 # instead of dispatching a fix the gate would refuse. The script reads the head
-# branch itself; if that fails it warns and dispatches fix as before.
+# branch itself; if that fails it warns and dispatches fix anyway; the gate still guards it.
 # On an agent PR's terminal review it also files the review's follow_ups as
 # needs-triage issues, before the check run, held or not.
 #
@@ -127,7 +127,7 @@ prior="$(review_failures "$REPO" "$PR")"
 # only logs a notice), so a `changes` round on an agent PR whose head is another
 # branch goes to the owner instead. Only that round needs the head branch, and it
 # must be known before the follow-ups below decide whether the review is terminal.
-# A failed lookup warns and leaves off_branch empty: fix is dispatched, as before,
+# A failed lookup warns and leaves off_branch empty: fix is dispatched anyway,
 # and the gate still guards it.
 off_branch=""
 if [[ "$VERDICT" == "changes" && "$KIND" == "agent" ]] && ((prior < MAX_ROUNDS)); then
@@ -137,6 +137,11 @@ if [[ "$VERDICT" == "changes" && "$KIND" == "agent" ]] && ((prior < MAX_ROUNDS))
     warn "could not read the head branch of PR #$PR; dispatching fix without checking it is an agent/* branch"
   fi
 fi
+
+# Whether a changes verdict goes to the owner instead of fix. Renovate PRs are
+# handled apart (an upgrade issue), so this is only read for the other kinds.
+changes_escalates=0
+if [[ "$KIND" != "agent" || -n "$off_branch" ]] || ((prior >= MAX_ROUNDS)); then changes_escalates=1; fi
 
 comment_url=""
 if [[ -n "${BODY_FILE:-}" && -s "$BODY_FILE" ]]; then
@@ -158,7 +163,7 @@ fi
 terminal=0
 case "$VERDICT" in
   pass | human) terminal=1 ;;
-  changes) if [[ "$KIND" != "agent" || -n "$off_branch" ]] || ((prior >= MAX_ROUNDS)); then terminal=1; fi ;;
+  changes) if ((changes_escalates)); then terminal=1; fi ;;
 esac
 if [[ -n "${FOLLOW_UPS_FILE:-}" && -s "$FOLLOW_UPS_FILE" ]]; then
   if [[ "$KIND" != "agent" ]]; then
@@ -217,7 +222,7 @@ if [[ "$VERDICT" == "human" || ( "$VERDICT" == "changes" && "$KIND" != "renovate
   fi
   if held="$(owner_hold "$labels")"; then
     msg="PR #$PR: no fix or escalation for the $VERDICT verdict, labelled $held and waiting on the owner"
-    if [[ "$VERDICT" == "human" || "$KIND" != "agent" || -n "$off_branch" ]] || ((prior >= MAX_ROUNDS)); then
+    if [[ "$VERDICT" == "human" ]] || ((changes_escalates)); then
       disable_auto_merge "$REPO" "$PR"
       msg+="; auto-merge off requested"
     fi

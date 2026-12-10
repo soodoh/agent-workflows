@@ -405,6 +405,18 @@ t_escalate_unreadable_author_gets_only_ready_for_human() {
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
 }
 
+# #183: escalate adds agent-waiting only on an agent/* branch. The owner's reply
+# on an App PR with agent-waiting dispatches fix, which the gate refuses off
+# agent/*, so an App PR on another branch gets only ready-for-human.
+t_escalate_app_pr_off_an_agent_branch_gets_only_ready_for_human() {
+  fixtures review-head-off-agent review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
+}
+
 ## review rounds and BODY_FILE (scripts/review-result.sh, review_failures in scripts/lib/common.sh)
 
 # The PR has two commits with three failed or cancelled agent-review runs, but
@@ -448,7 +460,8 @@ t_review_changes_on_a_non_agent_branch_escalates_instead_of_dispatching_fix() {
   expect_status 0
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
   expect_call 'pr view 7 -R soodoh/example --json headRefName --jq *'
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review requested changes on this PR, which is on skills-sync; fix only runs on agent/* branches: Looks good'
   expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
   expect_no_call 'workflow run *'
@@ -461,13 +474,16 @@ t_review_head_branch_is_read_only_for_a_changes_round_below_max() {
   run scripts/review-result.sh "${review_env[@]}" VERDICT=changes MAX_ROUNDS=2
   expect_status 0
   expect_no_call 'pr view 7 -R soodoh/example --json headRefName*'
+}
+
+t_review_head_branch_is_not_read_for_a_human_verdict() {
   fixtures review-result
   run scripts/review-result.sh "${review_env[@]}" VERDICT=human
   expect_status 0
   expect_no_call 'pr view 7 -R soodoh/example --json headRefName*'
 }
 
-# If the head branch can't be read, warn and dispatch fix as before; the gate still guards it.
+# If the head branch can't be read, warn and dispatch fix anyway; the gate still guards it.
 t_review_unreadable_head_branch_warns_and_dispatches_fix() {
   fixtures review-head-unreadable review-dispatch-fix review-result
   run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
@@ -593,7 +609,8 @@ t_review_follow_ups_filed_when_changes_escalates_off_an_agent_branch() {
   expect_status 0
   expect_call_count 1 'issue create *'
   expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *- Filed: *'
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh *skills-sync*'
   expect_no_call 'workflow run *'
 }
