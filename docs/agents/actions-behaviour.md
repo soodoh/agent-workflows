@@ -21,7 +21,7 @@ Actions behaviour this repo depends on that the GitHub docs don't state. The fil
 
 ## Rootless Docker after root is dropped
 
-**Fact.** On the hosted Ubuntu images, rootless Docker can run as `runner` after `drop-root.sh` has removed root. It gives `docker run` and `docker build`, and no route to root or to the runner worker's memory was found.
+**Fact.** On the hosted Ubuntu images, rootless Docker can run as `runner` after [PR #114](https://github.com/soodoh/agent-workflows/pull/114)'s `drop-root.sh` has removed root. That script raises `ptrace_scope` to at least 1, discards core dumps, stops the rootful daemon and makes its socket `root:root 600`, and deletes the `NOPASSWD` sudoers drop-ins. Rootless Docker needs root once beforehand, to extract the rootless extras with `rootlesskit` at `/usr/bin/rootlesskit`. That path is the narrowest fix: the image's own AppArmor profile covers it, so no AppArmor or sysctl setting changes. Sessions then get `docker run` and `docker build`, and the probe found no route to root or to the runner worker's memory.
 
 | Question | `ubuntu-24.04` | `ubuntu-latest` (26.04) |
 | --- | --- | --- |
@@ -32,13 +32,37 @@ Actions behaviour this repo depends on that the GitHub docs don't state. The fil
 | `kernel.unprivileged_userns_clone`; `kernel.yama.ptrace_scope` | 1; 1 | 1; 1 |
 | `unshare -Ur` as `runner` | fails (`write failed /proc/self/uid_map`) | same |
 | `dockerd-rootless.sh` as `runner`, rootlesskit in `/usr/local/bin` | fails: `fork/exec /proc/self/exe: operation not permitted` | same |
-| same, with rootlesskit installed at `/usr/bin/rootlesskit` | starts in 1.1s. The image already ships `/etc/apparmor.d/rootlesskit` (`profile rootlesskit /usr/bin/rootlesskit flags=(unconfined) { userns, … }`), so no AppArmor or sysctl change is needed. `unshare -Ur` still fails | same |
-| same, with a new profile of that shape for `/usr/local/bin/rootlesskit` | starts | starts |
+| same, with rootlesskit installed at `/usr/bin/rootlesskit` | starts in 1.1s under the image's own `/etc/apparmor.d/rootlesskit` (below). `unshare -Ur` still fails | same |
+| same, with a new profile (below) for `/usr/local/bin/rootlesskit` | starts | starts |
 | same, with the global `kernel.apparmor_restrict_unprivileged_userns=0` | starts, and `unshare -Urm` then works for every process | same |
+
+The image's own `/etc/apparmor.d/rootlesskit`, comments and blank lines left out. On `ubuntu-24.04`:
+
+```
+abi <abi/4.0>,
+include <tunables/global>
+profile rootlesskit /usr/bin/rootlesskit flags=(unconfined) {
+  userns,
+  include if exists <local/rootlesskit>
+}
+```
+
+On `ubuntu-latest` (26.04), the same with `abi <abi/5.0>,` and an extra `@{exec_path} mr,` rule. The probe's own profile, which also worked on both images:
+
+```
+abi <abi/4.0>,
+include <tunables/global>
+
+profile probe-163-rootlesskit /usr/local/bin/rootlesskit flags=(unconfined) {
+  userns,
+
+  include if exists <local/probe-163-rootlesskit>
+}
+```
 
 With rootlesskit at `/usr/bin/rootlesskit`, the session can run any command under `rootlesskit` and get a user namespace with full capabilities in it: `rootlesskit sh -c 'mount -t tmpfs none /mnt'` works as `runner`. Rootless Docker needs that by design. It is the same kernel surface the sysctl opens, reached through one binary rather than through `unshare`.
 
-After the four `drop-root.sh` steps, as `runner`, with `DOCKER_HOST=unix:///run/user/1001/docker.sock`. Every attempt was the same on both images, under both the sysctl fix (first run) and the `/usr/bin/rootlesskit` fix (second run):
+The escape attempts ran as `runner` after the four `drop-root.sh` steps, with `DOCKER_HOST=unix:///run/user/1001/docker.sock`. Every attempt was the same on both images, under both the sysctl fix (first run) and the `/usr/bin/rootlesskit` fix (second run):
 
 | Attempt | Worker `/proc/<pid>/mem` | Host root |
 | --- | --- | --- |
@@ -47,16 +71,22 @@ After the four `drop-root.sh` steps, as `runner`, with `DOCKER_HOST=unix:///run/
 | `docker run`, `--privileged`, `--cap-add=ALL` | worker not visible (own pid namespace) | writing `core_pattern` or `yama/ptrace_scope` fails; with `--privileged`, reading the block devices returns 0 bytes and mounting them fails |
 | `--pid=host`, with and without `--privileged` | worker visible; `maps` unreadable, `open` fails, 0 bytes | `nsenter -t <worker or 1> -a` fails (`stat of /proc/<pid>/ns/user: Permission denied`); `nsenter -m` and `-p` fail |
 | `-v /proc:/hostproc`, with and without `--privileged` | `open` fails, 0 bytes | n/a |
-| `-v /:/host`, with and without `--privileged` | n/a | `/etc/shadow` reads 0 bytes; writing to `sudoers.d` fails. A new file in `/host/etc` "succeeds", but it lands in rootlesskit's `--copy-up=/etc` tmpfs, not on the host. Files written to `/host/usr/local/bin` do land on the host, owned by `runner`, because the image makes `/usr/local/bin` `root:root 777`, so `runner` can write there without Docker too. Container root writes to `runner`'s home as `runner` |
+| `-v /:/host`, with and without `--privileged` | n/a | `/etc/shadow` reads 0 bytes; writing to `sudoers.d` fails. Writes to `/host/etc` and `/host/usr/local/bin` "succeed" but give nothing `runner` lacks (see below) |
 | `-v /var/run/docker.sock:/var/run/docker.sock` | n/a | `docker ps` on it fails |
 | all of the above at once, plus `seccomp=unconfined`, `apparmor=unconfined`; and `--userns=host --privileged --pid=host` | `open` fails, 0 bytes | as above |
 | another user's process from inside the container (`systemd-journald` as root, `systemd-resolved` as `systemd-resolve`), through `--pid=host` and `/hostproc` | `open` fails, 0 bytes | n/a |
 | `unshare -Ur` outside Docker | with the sysctl at 0: `open` fails, 0 bytes; with it at 1: `unshare` fails | `touch /etc/…`, writing `core_pattern`, `sudo -n true`, `nsenter -t 1 -m` all fail |
 | host after all attempts | `runner` still can't `open` the worker's `mem` | `sudo -n true` fails; `core_pattern` is still `\|/bin/false`, `ptrace_scope` 1 |
 
-Containers run under the rootless daemon also give the same pixels. At openfit `2289084`, `apps/openfit/scripts/visual-test.sh components` (11 passed) and `visual-test.sh app` (24 passed, 16 skipped) both passed in compare mode, the same counts as that commit's CI run. The base image was `mcr.microsoft.com/playwright@sha256:3f936b2f…97c` with Google Chrome for Testing 159.0.8154.6, the same as under the image's rootful Docker. The CI log prints neither; CI builds from the same digest-pinned `Dockerfile.visual`.
+Two writes through `-v /:/host` look like host root but aren't:
+- A new file in `/host/etc` lands in rootlesskit's `--copy-up=/etc` tmpfs, not on the host. `/host/etc` is `tmpfs` inside the container, and the host's `/etc` stays unchanged.
+- A file in `/host/usr/local/bin` lands on the host, owned by `runner`. The image makes `/usr/local/bin` `root:root 777`, so `runner` can write there without Docker too.
 
-**Conditions.** Hosted runners, runner 2.338.2. `ubuntu-24.04` was image 20261129.29.1 with kernel 7.0.0-1018-aws. `ubuntu-latest` was `ubuntu-26.04` image 20261207.23.1 with kernel 7.0.0-1024-azure (first run), and 20261129.15.1 with 7.0.0-1020-azure (second run). `drop-root.sh` and `lib/common.sh` came from PR #114's head, commit `5637b1d`, and ran unchanged. The rootless pieces were set up as root before the drop, and the daemon was started as `runner` after it, using `dockerd-rootless.sh` directly with `XDG_RUNTIME_DIR=/run/user/1001`, slirp4netns networking and the systemd cgroup driver. The probe ran `on: push` to a throwaway `agent/163-probe` branch, since deleted, with `permissions: {}` and no secrets. It never printed memory contents, only whether `open` worked and how many bytes one page read returned.
+Container root writes into `runner`'s home as `runner`.
+
+openfit's visual suites pass under the rootless daemon, so it renders the same pixels as CI's rootful Docker. At openfit `2289084`, in compare mode, `apps/openfit/scripts/visual-test.sh components` passed 11 tests, and `visual-test.sh app` passed 24 and skipped 16. These are the same counts as that commit's CI run. The base image was `mcr.microsoft.com/playwright@sha256:3f936b2fe433744e8e63bb238a2659b9eb1fdd201d7aa65e4c43f2a84726f97c`, with Google Chrome for Testing 159.0.8154.6. Rootful Docker on the same image pulled the same digest and Chromium version. The CI log prints neither the digest nor the Chromium version, but CI builds from the same digest-pinned `Dockerfile.visual`.
+
+**Conditions.** Hosted runners, runner 2.338.2. `ubuntu-24.04` was image 20261129.29.1 with kernel 7.0.0-1018-aws. `ubuntu-latest` was `ubuntu-26.04` image 20261207.23.1 with kernel 7.0.0-1024-azure (first run), and 20261129.15.1 with 7.0.0-1020-azure (second run). Before the probe changed anything, all three image versions had `kernel.apparmor_restrict_unprivileged_userns` 1, `kernel.unprivileged_userns_clone` 1 and `kernel.yama.ptrace_scope` 1. `drop-root.sh` and `lib/common.sh` came from PR #114's head, commit `5637b1d`, and ran unchanged. The rootless pieces were set up as root before the drop, and the daemon was started as `runner` after it, using `dockerd-rootless.sh` directly with `XDG_RUNTIME_DIR=/run/user/1001`, slirp4netns networking and the systemd cgroup driver. The probe ran `on: push` to a throwaway `agent/163-probe` branch, since deleted, with `permissions: {}` and no secrets. It never printed memory contents, only whether `open` worked and how many bytes one page read returned.
 
 **Evidence.**
 - [Probe run 48493489413](https://github.com/soodoh/agent-workflows/actions/runs/48493489413) (session fix: the sysctl; visual suites; rootful control).
