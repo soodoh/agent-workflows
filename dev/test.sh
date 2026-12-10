@@ -1697,7 +1697,7 @@ implement_step() {
   yq="$("$ROOT/dev/yq-path.sh")" || { fail "no yq"; return; }
   {
     printf '#!/usr/bin/env bash\nset -eo pipefail\n'
-    "$yq" '.jobs.implement.steps[] | select(.name == "Check the PR and auto-merge") | .run' \
+    "$yq" '.jobs.check-pr.steps[] | select(.name == "Check the PR and auto-merge") | .run' \
       "$ROOT/.github/workflows/implement.yml"
   } >"$CASE_DIR/step.sh"
   [[ "$(wc -l <"$CASE_DIR/step.sh")" -gt 5 ]] || fail "the step's script was not found"
