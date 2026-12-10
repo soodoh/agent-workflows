@@ -114,7 +114,7 @@ jobs:
 
             When you publish:
             - Create the tickets in dependency order as sub-issues of #${{ needs.gate.outputs.number }}, following docs/agents/issue-tracker.md.
-            - Add every native blocking edge before you label a ticket. Add `ready-for-agent` to each ticket last, after its edges exist, because the label starts the implementer. For each ticket that has blockers, read back `gh api repos/<owner>/<repo>/issues/<n> --jq .issue_dependencies_summary.blocked_by` before you label it, until it is at least the number of open blockers you added: the count can lag the edge by a few seconds, so re-read every few seconds for up to about a minute. If the count never shows up, leave that ticket unlabelled, list it in your comment on the spec, and note it in your run notes.
+            - Add every native blocking edge before you label a ticket. Add `ready-for-agent` to each ticket last, after its edges exist, because the label starts the implementer. For each ticket that has blockers, read back `gh api repos/<owner>/<repo>/issues/<n> --jq .issue_dependencies_summary.blocked_by` before you label it, until it is at least the number of open blockers you added: the count can lag the edge by a few seconds, so re-read every few seconds for up to about a minute. If the count never reaches that number, leave that ticket unlabelled, list it in your comment on the spec, and note it in your run notes.
             - Add `model:opus` to tickets whose work is complex.
             - Don't change the spec's labels, body or state.
             - Comment on the spec with the list of tickets you created.
