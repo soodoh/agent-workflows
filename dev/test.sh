@@ -1005,7 +1005,7 @@ held_review_case() {
   expect_no_call 'workflow run *'
   expect_no_call 'pr edit *'
   expect_no_call 'issue edit *'
-  expect_no_call 'pr comment 7 -R soodoh/example --body @*'
+  expect_no_call 'pr comment 7 -R soodoh/example --body *'
   expect_no_call 'api graphql *'
 }
 held_env=()
