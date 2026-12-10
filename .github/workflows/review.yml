@@ -17,11 +17,11 @@ on:
         type: number
         default: 2
       protected-paths:
-        description: Space-separated path prefixes whose changes always need the owner (the check fails with ready-for-human). Empty turns this off.
+        description: Whitespace-separated path prefixes whose changes always need the owner (the check fails with ready-for-human). Empty turns this off.
         type: string
         default: .github/
       renovate-uses-exemption:
-        description: Let a passing Renovate PR skip the protected-paths check when its only changes under those paths are `uses:` lines (action version bumps). Set false to always send such PRs to the owner.
+        description: Let a passing Renovate PR skip the protected-paths check when it only bumps `uses:` refs under those paths (each removed `uses:` line paired with an added one for the same action). Set false to always send such PRs to the owner.
         type: boolean
         default: true
     secrets:

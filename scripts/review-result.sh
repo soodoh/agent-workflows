@@ -9,7 +9,7 @@
 #   SUMMARY              one or two sentences for the check run
 #   BODY_FILE            markdown findings to post as the PR comment (optional)
 #   MAX_ROUNDS           change-request rounds before escalating (default 2)
-#   PROTECTED_PATHS      space-separated path prefixes that always need the owner
+#   PROTECTED_PATHS      whitespace-separated path prefixes that always need the owner
 #                        (default ".github/"; empty turns the check off)
 #   RENOVATE_USES_EXEMPT true | false (default false; review.yml always sets it from
 #                        its input, which defaults to true). When true, a passing
@@ -32,10 +32,11 @@ set +f
 
 # True when every changed file under a protected prefix is a modified file that
 # only bumps `uses:` refs, as in a Renovate action bump. In each such file every
-# removed `uses:` line pairs with one added `uses:` line for the same
-# `owner/repo[/path]` (same indentation and key or list-item form); only the
-# `@ref` and a trailing `# ...` comment may differ. Any other changed line, an
-# added or removed step, or a swapped action is not a bump. The diff decides, not
+# removed `uses:` line pairs, in order within the same run of consecutive changed
+# lines (context lines and `@@` headers end a run), with an added `uses:` line for
+# the same `owner/repo[/path]` (same indentation and key or list-item form); only
+# the `@ref` and a trailing `# ...` comment may differ. Any other changed line, an
+# added, removed or moved step, or a swapped action is not a bump. The diff decides, not
 # the model. Fails closed: a protected file with no patch (binary, too large, pure
 # rename), a rename, a `uses:` value with no `@ref`, or any error reading the
 # files returns false.
@@ -47,11 +48,16 @@ renovate_uses_only() {
   jq -e '
     $ARGS.positional as $p
     | "^(?<sign>[+-])(?<head>\\s*(?:-\\s+)?uses:\\s+[^\\s#@]+)@[^\\s#]+(?:\\s+#.*)?$" as $uses
-    | def bump:
-        (.patch | split("\n") | map(select(test("^[+-]")))) as $changed
-        | ($changed | all(.[]; test($uses)))
-          and ($changed | map(capture($uses)) | group_by(.head)
-               | all(.[]; (map(select(.sign == "+")) | length) == (map(select(.sign == "-")) | length)));
+    | def runs:
+        reduce (.patch | split("\n"))[] as $l ({runs: [], open: false};
+          if ($l | test("^[+-]")) then
+            (if .open then .runs[-1] += [$l] else .runs += [[$l]] | .open = true end)
+          else .open = false end)
+        | .runs;
+      def bump:
+        all(runs[]; all(.[]; test($uses))
+          and (map(capture($uses)) as $c
+               | ($c | map(select(.sign == "-") | .head)) == ($c | map(select(.sign == "+") | .head))));
       [.[] | select(.filename as $f | any($p[]; . as $x | $f | startswith($x)))] as $protected
     | ($protected | length) > 0
       and all($protected[]; .status == "modified" and ((.patch // "") | length) > 0 and bump)
