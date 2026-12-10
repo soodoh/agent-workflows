@@ -164,10 +164,25 @@ This repo runs the same agents on itself through `.github/workflows/agents.yml`,
 - `AGENTS.md`, `docs/agents/` and the vendored skills (`.agents/skills`, `.claude/skills`, `skills-lock.json`) give the agents the same `/triage`, `/implement` and `/code-review` as the consumer repos. `AGENT_SETUP_COMMAND` is `none`; agents verify with `dev/lint.sh`.
 - Keep `agents.yml` in step with `templates/agents.yml` when the template changes.
 
+## Renovate
+
+[`default.json`](default.json) is the shared Renovate preset for all four repos. A consumer's `renovate.json` can be just:
+
+```json
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>soodoh/agent-workflows"]
+}
+```
+
+The preset extends `config:recommended`, `group:allNonMajor` and `security:minimumReleaseAgeNpm`, bumps ranges in `dependencies` and `devDependencies`, and automerges every update type, majors included, through GitHub's native auto-merge. The required checks (`CI gate`, `PR title`, `agent-review`) are the gate. GitHub Action updates wait 3 days after release; update types without a release timestamp (`pin`, `lockFileMaintenance`, replacements, `bump`, `lockfileUpdate`, `rollback`) are exempt, as in `security:minimumReleaseAgeNpm`, because Renovate would otherwise hold them indefinitely. The preset leaves out `helpers:pinGitHubActionDigests`, since consumers pin actions by major tag, and disables updates to `soodoh/agent-workflows`, which consumers call at `@main` on purpose.
+
+A change to `default.json` reaches all four repos on Renovate's next run there. To check one, read the Dependency Dashboard or the Renovate logs for the preset resolving. This repo extends the preset too and adds digest pinning, the "GitHub Actions" group and the `*_VERSION` regex manager. Renovate PRs here still need the owner's code-owner approval before auto-merge completes.
+
 ## Developing
 
 CI runs `shellcheck`, `actionlint` (which also checks `run:` blocks) and `zizmor` on every PR. Run them locally, at CI's pinned versions, with `dev/lint.sh`.
 
 The scripts take their inputs from the environment and print `key=value` lines, so they can be dry-run against a real repo with your own `gh` login, for example `ACTOR=soodoh scripts/gate.sh issue implement soodoh/openfit 106` or `DRY_RUN=1 REPO=soodoh/openfit scripts/find-unblocked.sh`.
 
-Renovate bumps the pinned action SHAs and the tool versions in CI. When it bumps `anthropics/claude-code-action`, also update `claude-code-version` in [`smoke.yml`](.github/workflows/smoke.yml) to the CLI version that release installs.
+Renovate (see [Renovate](#renovate)) bumps the pinned action SHAs and the tool versions in CI. When it bumps `anthropics/claude-code-action`, also update `claude-code-version` in [`smoke.yml`](.github/workflows/smoke.yml) to the CLI version that release installs.
