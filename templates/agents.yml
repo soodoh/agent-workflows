@@ -7,8 +7,11 @@
 #
 # Per-repo settings:
 #   - on.workflow_run.workflows: the `name:` of the repo's CI workflow (all three repos use "CI").
-#   - with.auto-merge: the one per-repo knob. false leaves every agent PR for the
-#     owner to merge or close (soodoh/agent-workflows runs its own agents that way).
+#   - with.auto-merge: false leaves every agent PR for the owner to merge or close,
+#     both when implement opens it and when respond resumes it
+#     (soodoh/agent-workflows runs its own agents that way).
+#   - with.renovate-uses-exemption (optional, default true): false sends every
+#     Renovate PR that touches .github/ to the owner, even one that only bumps uses refs.
 #   - vars.AGENT_BOT_LOGIN (repo variable, set by the bootstrap): the App's bot login.
 #   - vars.AGENT_SETUP_COMMAND (optional repo variable): dependency install command.
 #     Unset means `bun install --frozen-lockfile`; "none" skips it.

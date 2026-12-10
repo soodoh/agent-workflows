@@ -12,13 +12,18 @@ name: router
 #
 # Nesting is caller -> router -> stage (3 of GitHub's 10 levels), and the tree
 # calls 12 unique reusable workflows (this one plus 11 stages) of the 20 allowed.
-# No concurrency here: the stages set job-level groups with explicit names.
+# No concurrency here: the stages set their own groups with explicit names
+# (retro.yml at workflow level, the rest per job), and the caller sets none.
 
 on:
   workflow_call:
     inputs:
       auto-merge:
-        description: Turn on auto-merge for implement's PRs. Off leaves every PR for the owner to merge or close.
+        description: Turn on auto-merge for implement's PRs, and back on when respond resumes one. Off leaves every PR for the owner to merge or close.
+        type: boolean
+        default: true
+      renovate-uses-exemption:
+        description: Passed to review. Set false to send every Renovate PR that touches .github/ to the owner, even when it only bumps uses refs.
         type: boolean
         default: true
 
@@ -88,6 +93,7 @@ jobs:
     permissions: {}
     with:
       number: ${{ github.event.issue.number }}
+      auto-merge: ${{ inputs.auto-merge }}
     secrets: inherit
 
   # The caller also delivers labeled and unlabeled PR events, so name the
@@ -108,6 +114,7 @@ jobs:
       id-token: write
     with:
       number: ${{ github.event.pull_request.number || github.event.inputs.number }}
+      renovate-uses-exemption: ${{ inputs.renovate-uses-exemption }}
     secrets: inherit
 
   fix:
