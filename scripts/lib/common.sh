@@ -62,6 +62,29 @@ lower() { tr '[:upper:]' '[:lower:]' <<<"$1"; }
 # same_login A B: GitHub logins are case-insensitive.
 same_login() { [[ "$(lower "$1")" == "$(lower "$2")" ]]; }
 
+# normalize_login LOGIN: print LOGIN in the REST shape for bot accounts.
+#
+# `gh` reports the same account in three shapes, depending on the call:
+#   gh pr view --json author     .author          {"is_bot":true,"login":"app/soodoh-agent"}
+#       Apps are "app/<slug>" and carry is_bot. Normalised here to "<slug>[bot]".
+#   REST issues/<n>/comments     .user.login      "soodoh-agent[bot]"
+#       Already the shape AGENT_BOT and RENOVATE_BOT use; printed unchanged.
+#   gh pr view --json comments   .comments[].author   {"login":"soodoh-agent"}
+#       Also GraphQL author.login. The bare slug has no is_bot field, so it can't
+#       be told apart from a user account with that login.
+#
+# Only "app/<x>" is rewritten (to "<x>[bot]"); every other login, including a
+# bare slug, is printed unchanged. Don't read an author check from
+# `--json comments` or GraphQL author.login: it will never match a bot and must
+# not be mapped to one. Use `--json author` (then this helper) or REST .user.login.
+normalize_login() {
+  if [[ "$1" == app/* ]]; then
+    printf '%s[bot]\n' "${1#app/}"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
 # is_owner LOGIN
 is_owner() { same_login "$1" "$AGENT_OWNER"; }
 

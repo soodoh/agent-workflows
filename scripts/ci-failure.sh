@@ -30,7 +30,7 @@ fi
 
 json="$(gh pr view "$pr" -R "$REPO" --json state,headRefOid,author,labels)"
 [[ "$(jq -r '.state' <<<"$json")" == "OPEN" ]] || { notice "PR #$pr is not open"; exit 0; }
-author="$(jq -r '.author.login | if startswith("app/") then (.[4:] + "[bot]") else . end' <<<"$json")"
+author="$(normalize_login "$(jq -r '.author.login' <<<"$json")")"
 is_agent_bot "$author" || { notice "PR #$pr is by $author"; exit 0; }
 if [[ "$(jq -r '.headRefOid' <<<"$json")" != "$HEAD_SHA" ]]; then
   notice "PR #$pr has moved past $HEAD_SHA; ignoring the stale failure"

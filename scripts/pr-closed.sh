@@ -20,8 +20,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 require_env REPO NUMBER SENDER
 json="$(gh pr view "$NUMBER" -R "$REPO" --json author,headRefName,state,mergedAt,labels)"
-author="$(jq -r '.author.login' <<<"$json")"
-[[ "$author" == app/* ]] && author="${author#app/}[bot]"
+author="$(normalize_login "$(jq -r '.author.login' <<<"$json")")"
 head="$(jq -r '.headRefName' <<<"$json")"
 if ! is_agent_bot "$author" || [[ ! "$head" =~ ^agent/([0-9]+)- ]]; then
   summary "PR #$NUMBER is not an agent PR ($author, $head); nothing to do."
