@@ -38,9 +38,24 @@
 # NEUTRAL or SKIPPED. It runs `gh pr update-branch` (a merge, never a rebase) on
 # the lowest-numbered one and stops after the first success; the next sweep
 # (an issue close, a merged non-agent PR, the daily sweep or a task=sweep
-# dispatch) runs it again. A failed update is a warning and the next candidate
-# is tried. The merge commit runs CI again; review.yml carries the passing
-# agent-review over to it when the PR's own diff is unchanged.
+# dispatch) runs it again. The merge commit runs CI again; review.yml carries
+# the passing agent-review over to it when the PR's own diff is unchanged. A
+# failed update is a warning (with GitHub's error text) and the next candidate
+# is tried, except for one refusal: this token has no `workflows` permission,
+# and GitHub refuses to let an App merge in a base that changed files under
+# .github/workflows/ (see is_workflow_refusal). Nothing would ever retry that
+# PR, so it goes to fix with reason=conflict instead, which has `workflows:
+# write` and rebases it, under the conflict path's rules: once per head SHA,
+# counted against MAX_ATTEMPTS with the conflict markers, then escalate. A PR
+# dispatched that way is this run's one update, so the sweep stops there. A PR
+# that already has a marker for its head, or that is escalated or fails to
+# dispatch, is not: the next candidate is tried. The marker carries
+# `kind=workflow`: check-conflict.sh and conflict-fix-result.sh treat a PR with
+# that marker for its head (mergeable, but behind its base by the commits) as
+# still needing the rebase. When the marker comments can't be read, they treat
+# any MERGEABLE PR that is behind its base that way, and no other conflict fix.
+# A refused PR on a branch with no issue number is only logged, as in the
+# conflict path, since no fix agent runs on it.
 #
 # Environment:
 #   REPO           owner/name
@@ -49,6 +64,7 @@
 #   DISPATCH_RETRY_WAIT  seconds between dispatch tries after a 5xx (default 5)
 #   DRY_RUN=1      list what would happen without writing
 #   GH_TOKEN       Agent App token: contents, issues, pull_requests, actions write
+#                  (no workflows)
 set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -86,21 +102,88 @@ unresolved_attempts() {
 # labels, auto-merge and checks) once GitHub has computed mergeability and the
 # merge state, or as UNKNOWN after the last try.
 pr_state() {
-  local json tries=0
-  while :; do
-    json="$(gh pr view "$1" -R "$REPO" \
-      --json mergeable,mergeStateStatus,headRefOid,baseRefName,isDraft,labels,autoMergeRequest,statusCheckRollup)"
-    jq -e '.mergeable != "UNKNOWN" and .mergeStateStatus != "UNKNOWN"' <<<"$json" >/dev/null && break
-    ((++tries >= ${MERGEABLE_TRIES:-12})) && break
-    sleep "${MERGEABLE_WAIT:-5}"
-  done
-  printf '%s' "$json"
+  pr_view_settled "$REPO" "$1" \
+    mergeStateStatus,headRefOid,baseRefName,isDraft,labels,autoMergeRequest,statusCheckRollup
 }
 
 conflicting=()
 skipped=()
 failed=()
 behind=()
+HANDED=
+
+# is_workflow_refusal TEXT: whether `gh pr update-branch` output is GitHub's
+# refusal to let an App merge in a base that changed workflow files, for
+# example "refusing to allow a GitHub App to create or update workflow
+# `.github/workflows/ci.yml` without `workflows` permission". Matches
+# case-insensitively on "workflow" with "refusing" or "permission". It doesn't
+# require "403": the public reports of this refusal are HTTP 403 responses
+# from the REST endpoint, but `gh pr update-branch` calls GraphQL, so the
+# status may not appear in its output. Change the pattern here if the logged
+# warning shows different wording.
+is_workflow_refusal() {
+  local text
+  text="$(lower "$1")"
+  [[ "$text" == *workflow* && ("$text" == *refusing* || "$text" == *permission*) ]]
+}
+
+# hand_to_fix KIND PR JSON: send PR to fix with reason=conflict, once per head
+# SHA, at most MAX_ATTEMPTS unresolved rebases, then escalate. KIND is
+# `conflict` (the PR conflicts with its base) or `workflow` (the PR is behind a
+# base that changed workflow files, which the App can't merge in); it only
+# changes the wording and adds `kind=workflow` to the marker. JSON is the
+# PR's pr_state. Sets HANDED to already (a marker for this head exists),
+# dryrun, escalated, dispatched or failed.
+hand_to_fix() {
+  local kind="$1" pr="$2" json="$3" sha markers attempts what note why base_ref base_sha kind_tag=""
+  HANDED=""
+  sha="$(jq -r '.headRefOid' <<<"$json")"
+  markers="$(marker_comments "$REPO" "$pr" "$CONFLICT_FIX_MARKER")"
+  if grep -qF "$sha" <<<"$markers"; then
+    log "#$pr: a conflict fix was already dispatched for $sha"
+    HANDED=already
+    return 0
+  fi
+  attempts="$(unresolved_attempts "$sha" "$markers")"
+  if [[ "$kind" == "workflow" ]]; then
+    kind_tag="$CONFLICT_FIX_KIND_WORKFLOW"
+    what="is behind a base that changed workflow files"
+    note="This PR is behind its base, and the base changed workflow files, which the Agent App can't merge in (GitHub refused \`gh pr update-branch\`)."
+    why="this PR is behind its base, which changed workflow files the Agent App can't merge in (GitHub refused \`gh pr update-branch\` with a workflow-permission error), and $attempts rebase attempts didn't bring it up to date."
+  else
+    what="conflicts"
+    note="This PR conflicts with its base."
+    why="this PR still conflicts with its base after $attempts rebase attempts that didn't resolve the conflict."
+  fi
+  if [[ "${DRY_RUN:-}" == "1" ]]; then
+    log "#$pr $what at $sha after $attempts unresolved rebase attempt(s): would $( ((attempts >= MAX_ATTEMPTS)) && echo escalate || echo fix)"
+    HANDED=dryrun
+    return 0
+  fi
+  if ((attempts >= MAX_ATTEMPTS)); then
+    escalate "$REPO" "$pr" "$why"
+    HANDED=escalated
+    return 0
+  fi
+  # The base tip at dispatch time; without it the marker counts as unresolved.
+  base_ref="$(jq -r '.baseRefName' <<<"$json")"
+  base_sha="$(gh api "repos/$REPO/branches/$base_ref" --jq .commit.sha 2>/dev/null)" || base_sha=""
+  # gh writes an error body to stdout on failure, so accept only a SHA.
+  if [[ ! "$base_sha" =~ ^[0-9a-f]{7,64}$ ]]; then
+    warn "could not read the tip of $base_ref for #$pr; its attempt marker will carry no base"
+    base_sha=""
+  fi
+  if dispatch "$REPO" fix "$pr" conflict; then
+    gh pr comment "$pr" -R "$REPO" --body "$CONFLICT_FIX_MARKER $sha${base_sha:+ base=$base_sha}${kind_tag:+ $kind_tag}
+$note Dispatched a rebase, attempt $((attempts + 1)) of $MAX_ATTEMPTS." >/dev/null
+    HANDED=dispatched
+  else
+    warn "could not dispatch a conflict fix for #$pr; no attempt recorded, the next sweep retries it"
+    failed+=("#$pr")
+    HANDED=failed
+  fi
+}
+
 for pr in $prs; do
   json="$(pr_state "$pr")"
   [[ "$(jq -r '.mergeable' <<<"$json")" == "UNKNOWN" ]] && log "#$pr: mergeability still UNKNOWN; left for the next run"
@@ -121,37 +204,8 @@ for pr in $prs; do
     skipped+=("#$pr ($held)")
     continue
   fi
-  sha="$(jq -r '.headRefOid' <<<"$json")"
-  markers="$(marker_comments "$REPO" "$pr" "$CONFLICT_FIX_MARKER")"
-  if grep -qF "$sha" <<<"$markers"; then
-    log "#$pr: a conflict fix was already dispatched for $sha"
-    continue
-  fi
-  attempts="$(unresolved_attempts "$sha" "$markers")"
-  conflicting+=("$pr")
-  if [[ "${DRY_RUN:-}" == "1" ]]; then
-    log "#$pr conflicts at $sha after $attempts unresolved rebase attempt(s): would $( ((attempts >= MAX_ATTEMPTS)) && echo escalate || echo fix)"
-    continue
-  fi
-  if ((attempts >= MAX_ATTEMPTS)); then
-    escalate "$REPO" "$pr" "this PR still conflicts with its base after $attempts rebase attempts that didn't resolve the conflict."
-  else
-    # The base tip at dispatch time; without it the marker counts as unresolved.
-    base_ref="$(jq -r '.baseRefName' <<<"$json")"
-    base_sha="$(gh api "repos/$REPO/branches/$base_ref" --jq .commit.sha 2>/dev/null)" || base_sha=""
-    # gh writes an error body to stdout on failure, so accept only a SHA.
-    if [[ ! "$base_sha" =~ ^[0-9a-f]{7,64}$ ]]; then
-      warn "could not read the tip of $base_ref for #$pr; its attempt marker will carry no base"
-      base_sha=""
-    fi
-    if dispatch "$REPO" fix "$pr" conflict; then
-      gh pr comment "$pr" -R "$REPO" --body "$CONFLICT_FIX_MARKER $sha${base_sha:+ base=$base_sha}
-This PR conflicts with its base. Dispatched a rebase, attempt $((attempts + 1)) of $MAX_ATTEMPTS." >/dev/null
-    else
-      warn "could not dispatch a conflict fix for #$pr; no attempt recorded, the next sweep retries it"
-      failed+=("#$pr")
-    fi
-  fi
+  hand_to_fix conflict "$pr" "$json"
+  [[ "$HANDED" == "already" ]] || conflicting+=("$pr")
 done
 
 # behind_skip JSON: print why a BEHIND PR may not be updated yet, or nothing.
@@ -191,12 +245,15 @@ while read -r pr json; do
     log "#$pr is behind its base; not updated: $reason"
     continue
   fi
-  candidates+=("$pr")
+  candidates+=("$pr $json")
 done < <(((${#behind[@]} == 0)) || printf '%s\n' "${behind[@]}" | sort -n)
 
 updated=""
+sent_to_fix=""
 # The ${a[@]+...} form keeps an empty array legal under set -u on bash 3.2.
-for pr in ${candidates[@]+"${candidates[@]}"}; do
+for candidate in ${candidates[@]+"${candidates[@]}"}; do
+  pr="${candidate%% *}"
+  json="${candidate#* }"
   if [[ "${DRY_RUN:-}" == "1" ]]; then
     log "#$pr is behind its base and ready: would update the branch"
     updated="$pr"
@@ -208,6 +265,17 @@ for pr in ${candidates[@]+"${candidates[@]}"}; do
     break
   fi
   warn "could not update the branch of #$pr: ${err//$'\n'/ }"
+  head_ref="$(awk -v n="$pr" '$1 == n { print $2 }' <<<"$pr_heads")"
+  if is_workflow_refusal "$err" && ! is_issue_branch "$head_ref"; then
+    log "#$pr: GitHub refused the update because the base changed workflow files, but $head_ref is not an agent/<issue-number>-<slug> branch, so no fix agent runs on it"
+  elif is_workflow_refusal "$err"; then
+    log "#$pr: GitHub refused the update because the base changed workflow files; handing it to fix for a rebase"
+    hand_to_fix workflow "$pr" "$json"
+    if [[ "$HANDED" == "dispatched" ]]; then
+      sent_to_fix="$pr"
+      break
+    fi
+  fi
 done
 
 dry=""
@@ -216,6 +284,7 @@ out conflicting "${conflicting[*]:-}"
 out updated "$updated"
 summary "Conflicting agent PRs: ${conflicting[*]:-none}$dry"
 summary "Agent PR brought up to date with its base: ${updated:+#}${updated:-none}$dry"
+summary "Agent PR sent to fix for a rebase (the base changed workflow files the App can't merge in): ${sent_to_fix:+#}${sent_to_fix:-none}$dry"
 ((${#skipped[@]} == 0)) || summary "Skipped, waiting on the owner: ${skipped[*]}"
 if ((${#failed[@]} > 0)); then
   summary "Dispatch failed, no attempt recorded (the next sweep retries): ${failed[*]}"

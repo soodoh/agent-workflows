@@ -1,0 +1,4 @@
+match: api --paginate repos/soodoh/example/issues/7/comments?per_page=100 --jq *
+exit: 1
+stderr: gh: HTTP 502
+---

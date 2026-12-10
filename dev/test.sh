@@ -1345,6 +1345,215 @@ t_carry_publish_post_failure_means_no_carry() {
   expect_stdout_only_key_values
 }
 
+## find-conflicts.sh: update-branch refused over workflow changes (#107)
+
+# The unblock token has no `workflows` permission, so GitHub refuses to merge in
+# a base that changed workflow files. The PR goes to fix for a rebase instead of
+# staying BEHIND. PR 7 is the refused one; PR 8 would update fine.
+t_find_conflicts_refused_update_goes_to_fix() {
+  fixtures find-conflicts-behind-refused find-conflicts-behind find-conflicts-write
+  run scripts/find-conflicts.sh "${conflict_env[@]}"
+  expect_status 0
+  expect_stderr '::warning::could not update the branch of #7: GraphQL: refusing to allow a GitHub App to create or update workflow *'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=conflict'
+  # shellcheck disable=SC2016 # backticks are markdown in the comment, not command substitution
+  expect_call 'pr comment 7 -R soodoh/example --body <!-- agent:conflict-fix --> abc7 base=fff9999 kind=workflow\nThis PR is behind its base, and the base changed workflow files, which the Agent App can'\''t merge in (GitHub refused `gh pr update-branch`). Dispatched a rebase, attempt 1 of 2.'
+  expect_no_call 'pr update-branch 8 *'
+  expect_no_call 'pr edit *'
+  has_line "$CASE_DIR/summary" "Agent PR sent to fix for a rebase (the base changed workflow files the App can't merge in): #7" ||
+    fail "the PR sent to fix is not named in the step summary"
+  has_line "$CASE_DIR/summary" 'Agent PR brought up to date with its base: none' ||
+    fail "the update line should say none"
+}
+
+# A fix agent never runs on a branch with no issue number (the fix gate refuses
+# it), so a refusal there is only logged: no marker, no dispatch, no escalation.
+t_find_conflicts_refused_update_on_a_non_issue_branch_goes_nowhere() {
+  fixtures find-conflicts-behind-refused-non-issue find-conflicts-behind find-conflicts-write
+  run scripts/find-conflicts.sh "${conflict_env[@]}"
+  expect_status 0
+  expect_stderr '*agent/skills-sync is not an agent/<issue-number>-<slug> branch, so no fix agent runs on it'
+  expect_no_call 'workflow run *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'pr edit *'
+  expect_call 'pr update-branch 8 -R soodoh/example'
+}
+
+t_find_conflicts_refused_update_with_marker_dispatches_nothing_and_tries_next() {
+  fixtures find-conflicts-behind-marked find-conflicts-behind find-conflicts-write
+  run scripts/find-conflicts.sh "${conflict_env[@]}"
+  expect_status 0
+  expect_stderr '#7: a conflict fix was already dispatched for abc7'
+  expect_no_call 'workflow run *'
+  expect_no_call 'pr comment *'
+  expect_call 'pr update-branch 8 -R soodoh/example'
+  has_line "$CASE_DIR/summary" 'Agent PR brought up to date with its base: #8' ||
+    fail "PR 8 should be the update"
+}
+
+# Two earlier rebases that didn't land (the head neither contains one base nor
+# is the one that was marked) use the budget up. The refusal here is the REST
+# wording, with the HTTP status.
+t_find_conflicts_refused_update_escalates_after_unresolved_attempts() {
+  fixtures find-conflicts-behind-attempts find-conflicts-behind find-conflicts-write review-result
+  run scripts/find-conflicts.sh "${conflict_env[@]}"
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
+  expect_call "pr comment 7 -R soodoh/example --body @soodoh this PR is behind its base, which changed workflow files the Agent App can't merge in (GitHub refused \`gh pr update-branch\` with a workflow-permission error), and 2 rebase attempts didn't bring it up to date."
+  expect_no_call 'workflow run *'
+  expect_call 'pr update-branch 8 -R soodoh/example'
+}
+
+t_find_conflicts_unrelated_update_failure_warns_and_tries_next() {
+  fixtures find-conflicts-behind-failed find-conflicts-behind find-conflicts-write
+  run scripts/find-conflicts.sh "${conflict_env[@]}"
+  expect_status 0
+  expect_stderr '::warning::could not update the branch of #7: GraphQL: Merge conflict between base and head (updatePullRequestBranch)'
+  expect_call 'pr update-branch 8 -R soodoh/example'
+  expect_no_call 'workflow run *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'pr edit *'
+  expect_no_call 'api *'
+}
+
+t_find_conflicts_refused_update_dry_run_writes_nothing() {
+  fixtures find-conflicts-behind-refused find-conflicts-behind find-conflicts-write
+  run scripts/find-conflicts.sh "${conflict_env[@]}" DRY_RUN=1
+  expect_status 0
+  expect_stderr '#7 is behind its base and ready: would update the branch'
+  expect_no_call 'pr update-branch *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'pr edit *'
+  expect_no_call 'workflow run *'
+}
+
+## check-conflict.sh and conflict-fix-result.sh with a behind PR (#107)
+#
+# Only a PR the unblock sweep sent to fix over a workflow-permission refusal
+# (its marker for the head carries kind=workflow) is mergeable-but-behind work.
+# It is behind when `compare/<base>...<head>` says behind_by > 0, whatever its
+# merge state (BLOCKED, UNSTABLE and DRAFT hide it). Any other conflict fix
+# keeps the old rule: MERGEABLE means nothing to do. When the marker comments
+# can't be read, the comparison alone decides.
+
+t_check_conflict_runs_the_session_for_a_handed_off_pr_that_is_behind() {
+  fixtures check-conflict-pr handoff-marker compare-behind
+  run scripts/check-conflict.sh REPO=soodoh/example NUMBER=7
+  expect_status 0
+  expect_output 'mergeable=BEHIND'
+}
+
+t_check_conflict_skips_a_handed_off_pr_that_is_up_to_date() {
+  fixtures check-conflict-pr handoff-marker compare-up-to-date
+  run scripts/check-conflict.sh REPO=soodoh/example NUMBER=7
+  expect_status 0
+  expect_output 'mergeable=MERGEABLE'
+}
+
+t_check_conflict_skips_a_behind_pr_that_was_not_handed_off() {
+  fixtures check-conflict-pr handoff-no-marker compare-behind
+  run scripts/check-conflict.sh REPO=soodoh/example NUMBER=7
+  expect_status 0
+  expect_output 'mergeable=MERGEABLE'
+}
+
+t_check_conflict_runs_the_session_when_the_marker_comments_cannot_be_read() {
+  fixtures check-conflict-pr handoff-comments-error compare-behind
+  run scripts/check-conflict.sh REPO=soodoh/example NUMBER=7
+  expect_status 0
+  expect_output 'mergeable=BEHIND'
+}
+
+t_check_conflict_skips_an_up_to_date_pr_when_the_marker_comments_cannot_be_read() {
+  fixtures check-conflict-pr handoff-comments-error compare-up-to-date
+  run scripts/check-conflict.sh REPO=soodoh/example NUMBER=7
+  expect_status 0
+  expect_output 'mergeable=MERGEABLE'
+}
+
+t_check_conflict_runs_the_session_when_neither_the_marker_comments_nor_the_comparison_can_be_read() {
+  fixtures check-conflict-pr handoff-comments-error compare-error
+  run scripts/check-conflict.sh REPO=soodoh/example NUMBER=7
+  expect_status 0
+  expect_output 'mergeable=BEHIND'
+}
+
+t_check_conflict_runs_the_session_for_a_handed_off_pr_when_the_comparison_fails() {
+  fixtures check-conflict-pr handoff-marker compare-error
+  run scripts/check-conflict.sh REPO=soodoh/example NUMBER=7
+  expect_status 0
+  expect_output 'mergeable=BEHIND'
+}
+
+t_check_conflict_runs_the_session_for_a_handed_off_pr_when_the_comparison_is_unreadable() {
+  fixtures check-conflict-pr handoff-marker compare-garbled
+  run scripts/check-conflict.sh REPO=soodoh/example NUMBER=7
+  expect_status 0
+  expect_output 'mergeable=BEHIND'
+}
+
+t_conflict_fix_result_escalates_a_handed_off_behind_pr_whose_head_did_not_move() {
+  fixtures conflict-fix-result-pr handoff-marker compare-behind review-result
+  run scripts/conflict-fix-result.sh REPO=soodoh/example PR=7 HEAD_SHA=abc123 RUN_URL=https://example.test/run/1 OUTCOME=success
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
+}
+
+t_conflict_fix_result_escalates_a_handed_off_pr_when_the_comparison_fails() {
+  fixtures conflict-fix-result-pr handoff-marker compare-error review-result
+  run scripts/conflict-fix-result.sh REPO=soodoh/example PR=7 HEAD_SHA=abc123 RUN_URL=https://example.test/run/1 OUTCOME=success
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
+}
+
+t_conflict_fix_result_escalates_a_behind_pr_when_the_marker_comments_cannot_be_read() {
+  fixtures conflict-fix-result-pr handoff-comments-error compare-behind review-result
+  run scripts/conflict-fix-result.sh REPO=soodoh/example PR=7 HEAD_SHA=abc123 RUN_URL=https://example.test/run/1 OUTCOME=success
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
+}
+
+t_conflict_fix_result_leaves_an_up_to_date_pr_alone_when_the_marker_comments_cannot_be_read() {
+  fixtures conflict-fix-result-pr handoff-comments-error compare-up-to-date review-result
+  run scripts/conflict-fix-result.sh REPO=soodoh/example PR=7 HEAD_SHA=abc123 RUN_URL=https://example.test/run/1 OUTCOME=success
+  expect_status 0
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr comment *'
+}
+
+t_conflict_fix_result_leaves_a_handed_off_pr_alone_when_it_is_up_to_date() {
+  fixtures conflict-fix-result-pr handoff-marker compare-up-to-date review-result
+  run scripts/conflict-fix-result.sh REPO=soodoh/example PR=7 HEAD_SHA=abc123 RUN_URL=https://example.test/run/1 OUTCOME=success
+  expect_status 0
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr comment *'
+}
+
+t_conflict_fix_result_leaves_a_behind_pr_alone_when_the_session_was_skipped() {
+  fixtures conflict-fix-result-pr handoff-marker compare-behind review-result
+  run scripts/conflict-fix-result.sh REPO=soodoh/example PR=7 HEAD_SHA=abc123 RUN_URL=https://example.test/run/1 OUTCOME=skipped
+  expect_status 0
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr comment *'
+}
+
+t_conflict_fix_result_leaves_a_behind_pr_alone_when_it_was_not_handed_off() {
+  fixtures conflict-fix-result-pr handoff-no-marker compare-behind review-result
+  run scripts/conflict-fix-result.sh REPO=soodoh/example PR=7 HEAD_SHA=abc123 RUN_URL=https://example.test/run/1 OUTCOME=success
+  expect_status 0
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr comment *'
+}
+
+t_conflict_fix_result_fails_when_the_pr_cannot_be_read() {
+  fixtures pr-view-error
+  run scripts/conflict-fix-result.sh REPO=soodoh/example PR=7 HEAD_SHA=abc123 OUTCOME=success RUN_URL=https://example.test/run/1 MERGEABLE_TRIES=1 MERGEABLE_WAIT=0
+  expect_status 1
+  expect_stderr '*could not read PR #7*'
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr comment *'
+}
+
 ## dev/check-prompt-paths.sh
 
 # prompt_paths LINE...: run the check on fixture prompt text, one line per
