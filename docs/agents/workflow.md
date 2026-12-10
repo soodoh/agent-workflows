@@ -18,6 +18,7 @@
     - Put the result table in the PR body, and add the fact with its evidence link to `actions-behaviour.md` in the same PR.
     - If the ticket doesn't ask for `.github/` changes, don't probe. State the assumption and the open question in the PR body and file a follow-up.
     - Triage can't push. When the ticket asks for `.github/` changes, triage names the open question in the agent brief for the implementer to probe. Otherwise triage notes the open question in the brief for the implementer to carry into the PR body and a follow-up.
+  - If only the PR's own post-merge check ("Checking after merge") can settle an unverified claim about Actions, Claude Code / `claude-code-action` or a GitHub API response, the implement or fix run that writes the PR body files a `needs-triage` follow-up in this repo and links it from the PR body. The follow-up names the claim, links the PR and its post-merge check section, and asks for the observed result to go into `actions-behaviour.md` (Actions) or `claude-code-and-github-api-behaviour.md` (Claude Code / GitHub API), with the run link as evidence, under that file's admission rule. Triage can't file it, because the PR doesn't exist yet; it names the open question in the brief.
 - When reviewing, check any behaviour claim in the PR or its spec that cites no source, the same way you check any other premise.
 
 ## Pull requests
