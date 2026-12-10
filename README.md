@@ -193,7 +193,7 @@ A change to `default.json` reaches all four repos on Renovate's next run there. 
 
 ## Developing
 
-CI runs `shellcheck`, `actionlint` (which also checks `run:` blocks), `zizmor` and the `dev/test.sh` regression tests on every PR. Run them locally, at CI's pinned versions, with `dev/lint.sh`. The shellcheck step calls `dev/lint.sh shellcheck`, so the list of linted shell files lives only in `dev/lint.sh`.
+CI runs `shellcheck`, `actionlint` (which also checks `run:` blocks), `zizmor` and the `dev/test.sh` regression tests on every PR. Run them locally, at CI's pinned versions, with `dev/lint.sh`. The shellcheck step calls `dev/lint.sh shellcheck`, so the list of linted shell files lives only in `dev/lint.sh`. That step also fails when a tracked `scripts/*.sh`, `dev/*.sh` or `dev/stub-gh` isn't committed executable (`100755`), because a script nothing in `dev/test.sh` runs would otherwise fail with `Permission denied` only in the consumers' runs.
 
 `dev/test.sh` runs the guard scripts' write paths offline against `dev/stub-gh`, a stand-in for `gh` that answers from fixtures under `dev/fixtures/`. Pass case names to run only those, for example `dev/test.sh escalate_disables_auto_merge`. The headers of both files describe how they work and how to add a case.
 
