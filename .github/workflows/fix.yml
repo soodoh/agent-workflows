@@ -193,7 +193,7 @@ jobs:
         with:
           client-id: ${{ vars.AGENT_APP_ID }}
           private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
-          # contents: turning auto-merge off; with contents: read, it failed (#110).
+          # contents: turning auto-merge off failed while the token had contents: read (#110).
           permission-contents: write
           permission-issues: write
           permission-pull-requests: write

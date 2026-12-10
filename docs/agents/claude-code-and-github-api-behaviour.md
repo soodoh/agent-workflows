@@ -30,9 +30,9 @@ Claude Code and GitHub API behaviour this repo depends on. A fact is admitted on
 
 ## Auto-merge mutations: no documented App permission
 
-**Fact.** GitHub's GraphQL reference doesn't say which App permission `enablePullRequestAutoMerge` or `disablePullRequestAutoMerge` needs. An App token with `contents: read`, `pull_requests: write` failed to turn auto-merge off on a consumer PR; this repo's tokens that toggle auto-merge get `contents: write`.
+**Fact.** GitHub's GraphQL reference doesn't say which App permission `enablePullRequestAutoMerge` or `disablePullRequestAutoMerge` needs. Turning auto-merge off on a consumer PR failed once while the App token had `contents: read`, `pull_requests: write`.
 
-**Conditions.** The failure was seen once, on `disablePullRequestAutoMerge` (through `gh pr merge --disable-auto`). Turning auto-merge on with `contents: read` was never tried.
+**Conditions.** The failure was seen once, on `disablePullRequestAutoMerge` (through `gh pr merge --disable-auto`). The cause was never isolated: no write test with only `contents` changed was run, so `contents: read` is the suspected cause, not a confirmed one. Turning auto-merge on with `contents: read` was never tried.
 
 **Source.**
 - GitHub's GraphQL reference for pull requests (https://docs.github.com/en/graphql/reference/pulls) describes the mutations only as *"Enable the default auto-merge on a pull request."* and *"Disable auto merge on the given pull request."*, with no permission or scope listed anywhere on the page. Read in full while implementing [#164](https://github.com/soodoh/agent-workflows/issues/164) on 2026-12-10.
