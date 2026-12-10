@@ -364,6 +364,47 @@ t_escalate_continues_when_disable_auto_fails() {
     fail "failed --disable-auto not reported in the step summary"
 }
 
+## review rounds and BODY_FILE (scripts/review-result.sh, review_failures in scripts/lib/common.sh)
+
+# The PR has two commits with three failed or cancelled agent-review runs, but
+# only one is a failure from the review App: another app's failure and the App's
+# own `cancelled` run don't count. So this is round 2 of 2, and fix is dispatched.
+t_review_changes_below_max_rounds_dispatches_fix() {
+  fixtures review-rounds-below-max review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*"title": "Changes requested by agent review"*'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
+  has_line "$CASE_DIR/summary" 'Dispatched fix (round 2 of 2).' || fail "round not reported in the step summary"
+  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 1.' ||
+    fail "earlier rounds not reported in the step summary"
+  expect_no_call 'pr edit *'
+  expect_no_call 'issue edit *'
+  expect_no_call 'pr comment *'
+}
+
+# Two failures from the review App (one more from another app) reach MAX_ROUNDS,
+# so the PR goes to the owner instead of another fix.
+t_review_changes_at_max_rounds_escalates() {
+  fixtures review-rounds-at-max review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 2.' ||
+    fail "earlier rounds not reported in the step summary"
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review still requests changes after 2 fix rounds: Looks good'
+  expect_no_call 'workflow run *'
+}
+
+t_review_body_file_is_posted_as_a_comment() {
+  fixtures review-no-protected-path review-body-file review-result
+  printf '1. src/a.sh: unquoted variable\n2. src/b.sh: missing check\n' >"$CASE_DIR/findings.md"
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=pass BODY_FILE="$CASE_DIR/findings.md"
+  expect_status 0
+  expect_call 'pr comment 7 -R soodoh/example --body-file * <<< ## Agent review: Approved by agent review\n\nReviewed commit abc123.\n\n1. src/a.sh: unquoted variable\n2. src/b.sh: missing check'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
+}
+
 ## scripts/pr-closed.sh
 
 closed_env=(REPO=soodoh/example NUMBER=9)
