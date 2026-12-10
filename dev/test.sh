@@ -1909,16 +1909,55 @@ t_find_conflicts_refused_update_goes_to_fix() {
 }
 
 # A fix agent never runs on a branch with no issue number (the fix gate refuses
-# it), so a refusal there is only logged: no marker, no dispatch, no escalation.
-t_find_conflicts_refused_update_on_a_non_issue_branch_goes_nowhere() {
-  fixtures find-conflicts-behind-refused-non-issue find-conflicts-behind find-conflicts-write
+# it), so a refusal there goes to the owner (#228): ready-for-human only, since
+# no agent-waiting reply can resume it, auto-merge off, and a comment naming
+# the refusal with the head SHA and the marker. No fix, no conflict-fix marker,
+# and it is not the run's update: PR 8 is tried next.
+t_find_conflicts_refused_update_on_a_non_issue_branch_goes_to_the_owner() {
+  fixtures find-conflicts-behind-refused-non-issue find-conflicts-behind find-conflicts-write review-result
   run scripts/find-conflicts.sh "${conflict_env[@]}"
   expect_status 0
-  expect_stderr '*agent/skills-sync is not an agent/<issue-number>-<slug> branch, so no fix agent runs on it'
+  expect_stderr '*agent/skills-sync is not an agent/<issue-number>-<slug> branch, so no fix agent runs on it; handing it to the owner'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
+  expect_call 'pr merge 7 -R soodoh/example --disable-auto'
+  # shellcheck disable=SC2016 # backticks are markdown in the comment, not command substitution
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh GitHub refused to bring this PR up to date with its base at abc7 (`gh pr update-branch` failed with a workflow-permission error): the base changed workflow files, which the Agent App can'\''t merge in. No fix agent runs on `agent/skills-sync`, since it isn'\''t an `agent/<issue-number>-<slug>` branch, so update or rebase it by hand. <!-- agent:update-refused -->'
+  expect_call_count 1 'pr comment *'
   expect_no_call 'workflow run *'
-  expect_no_call 'pr comment *'
-  expect_no_call 'pr edit *'
+  expect_no_call 'issue edit *'
   expect_call 'pr update-branch 8 -R soodoh/example'
+  has_line "$CASE_DIR/summary" "Handed to the owner (the base changed workflow files the App can't merge in, and no fix agent runs on the branch): #7" ||
+    fail "the escalated PR is not named in the step summary"
+  has_line "$CASE_DIR/summary" 'Agent PR brought up to date with its base: #8' ||
+    fail "PR 8 should be the update"
+}
+
+# The same head was already handed to the owner (who then removed the label):
+# no second escalation, and PR 8 is tried.
+t_find_conflicts_refused_update_on_a_non_issue_branch_escalates_once_per_head() {
+  fixtures find-conflicts-behind-refused-non-issue-escalated find-conflicts-behind-refused-non-issue find-conflicts-behind find-conflicts-write review-result
+  run scripts/find-conflicts.sh "${conflict_env[@]}"
+  expect_status 0
+  expect_stderr '#7: GitHub refused the update because the base changed workflow files; already handed to the owner at abc7'
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'pr merge *'
+  expect_no_call 'workflow run *'
+  expect_call 'pr update-branch 8 -R soodoh/example'
+}
+
+# Any other update failure on a non-issue branch only warns, as on any branch.
+t_find_conflicts_unrelated_update_failure_on_a_non_issue_branch_warns_and_tries_next() {
+  fixtures find-conflicts-behind-failed find-conflicts-behind-refused-non-issue find-conflicts-behind find-conflicts-write
+  run scripts/find-conflicts.sh "${conflict_env[@]}"
+  expect_status 0
+  expect_stderr '::warning::could not update the branch of #7: GraphQL: Merge conflict between base and head (updatePullRequestBranch)'
+  expect_call 'pr update-branch 8 -R soodoh/example'
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'workflow run *'
+  expect_no_call 'api *'
 }
 
 t_find_conflicts_refused_update_with_marker_dispatches_nothing_and_tries_next() {
@@ -1967,6 +2006,107 @@ t_find_conflicts_refused_update_dry_run_writes_nothing() {
   expect_no_call 'pr comment *'
   expect_no_call 'pr edit *'
   expect_no_call 'workflow run *'
+}
+
+## find-conflicts.sh: a plain conflict-fix marker for the head (#233)
+#
+# A plain marker is a fix for a conflict, which ends without a session once the
+# PR is MERGEABLE, so it never brings a BEHIND PR up to date. Only a
+# kind=workflow marker stops the workflow hand-off; the plain one still counts
+# against MAX_ATTEMPTS.
+
+t_find_conflicts_refused_update_with_a_plain_marker_goes_to_fix() {
+  fixtures find-conflicts-behind-plain-marked find-conflicts-behind-refused find-conflicts-behind find-conflicts-write
+  run scripts/find-conflicts.sh "${conflict_env[@]}"
+  expect_status 0
+  expect_no_stderr '*already dispatched*'
+  expect_call 'api repos/soodoh/example/compare/aaa1111...abc7 --jq .status'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=conflict'
+  # shellcheck disable=SC2016 # backticks are markdown in the comment, not command substitution
+  expect_call 'pr comment 7 -R soodoh/example --body <!-- agent:conflict-fix --> abc7 base=fff9999 kind=workflow\nThis PR is behind its base, and the base changed workflow files, which the Agent App can'\''t merge in (GitHub refused `gh pr update-branch`). Dispatched a rebase, attempt 2 of 2.'
+  expect_no_call 'pr update-branch 8 *'
+  has_line "$CASE_DIR/summary" "Agent PR sent to fix for a rebase (the base changed workflow files the App can't merge in): #7" ||
+    fail "the PR sent to fix is not named in the step summary"
+}
+
+t_find_conflicts_refused_update_with_a_plain_marker_escalates_when_attempts_are_spent() {
+  fixtures find-conflicts-behind-plain-marked-spent find-conflicts-behind-refused find-conflicts-behind find-conflicts-write review-result
+  run scripts/find-conflicts.sh "${conflict_env[@]}"
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
+  expect_call "pr comment 7 -R soodoh/example --body @soodoh this PR is behind its base, which changed workflow files the Agent App can't merge in (GitHub refused \`gh pr update-branch\` with a workflow-permission error), and 2 rebase attempts didn't bring it up to date."
+  expect_no_call 'workflow run *'
+  expect_call 'pr update-branch 8 -R soodoh/example'
+}
+
+# The conflict path is unchanged: a marker of any kind for the head, here a
+# kind=workflow one, means a fix was already dispatched.
+t_find_conflicts_conflict_with_a_workflow_marker_dispatches_nothing() {
+  fixtures find-conflicts-workflow-marked find-conflicts-write
+  run scripts/find-conflicts.sh "${conflict_env[@]}"
+  expect_status 0
+  expect_stderr '#7: a conflict fix was already dispatched for abc123'
+  expect_no_call 'workflow run *'
+  expect_no_call 'pr comment *'
+  expect_output 'conflicting='
+}
+
+## find-conflicts.sh mergeability reads (#195)
+
+# sleep_stub: a `sleep` first on PATH that records its argument in
+# $CASE_DIR/sleeps instead of waiting.
+sleep_stub() {
+  # shellcheck disable=SC2016 # $1 belongs to the stub, not to this shell
+  printf '#!/bin/sh\necho "$1" >>"%s/sleeps"\n' "$CASE_DIR" >"$CASE_DIR/bin/sleep"
+  chmod +x "$CASE_DIR/bin/sleep"
+  : >"$CASE_DIR/sleeps"
+}
+
+# A CONFLICTING read is settled whatever the merge state reads: one read, then
+# the conflict fix.
+t_find_conflicts_conflicting_read_with_unknown_merge_state_is_settled() {
+  sleep_stub
+  fixtures find-conflicts-conflicting-unknown find-conflicts-write
+  run scripts/find-conflicts.sh "${conflict_env[@]}" MERGEABLE_TRIES=3
+  expect_status 0
+  expect_call_count 1 'pr view 7 *'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=conflict'
+  expect_output 'conflicting=7'
+  [[ ! -s "$CASE_DIR/sleeps" ]] || fail "slept: $(tr '\n' ' ' <"$CASE_DIR/sleeps")"
+}
+
+# The wait is one budget for the whole sweep: every PR is read once, then only
+# the unsettled ones (7 and 8 UNKNOWN, 9 MERGEABLE with an UNKNOWN merge state)
+# again, MERGEABLE_TRIES reads each and MERGEABLE_TRIES - 1 waits in all, not
+# per PR. The settled PR 10 is read once. Each PR left over is logged with both
+# fields.
+t_find_conflicts_unknown_reads_share_one_wait_budget() {
+  sleep_stub
+  fixtures find-conflicts-unknown
+  run scripts/find-conflicts.sh REPO=soodoh/example MERGEABLE_TRIES=3 MERGEABLE_WAIT=4
+  expect_status 0
+  expect_call_count 3 'pr view 7 *'
+  expect_call_count 3 'pr view 8 *'
+  expect_call_count 3 'pr view 9 *'
+  expect_call_count 1 'pr view 10 *'
+  [[ "$(tr '\n' ' ' <"$CASE_DIR/sleeps")" == "4 4 " ]] ||
+    fail "expected two 4s waits in all, got: $(tr '\n' ' ' <"$CASE_DIR/sleeps")"
+  expect_stderr '#7: mergeability UNKNOWN, merge state UNKNOWN; left for the next run'
+  expect_stderr '#8: mergeability UNKNOWN, merge state UNKNOWN; left for the next run'
+  expect_stderr '#9: mergeability MERGEABLE, merge state UNKNOWN; left for the next run'
+  expect_no_stderr '#10: *'
+  expect_no_call 'pr update-branch *'
+  expect_output 'conflicting='
+}
+
+# A carry check that ended green (review.yml's carry jobs no longer fail on a
+# failed step) doesn't hold the PR back.
+t_find_conflicts_behind_updates_a_pr_with_green_carry_checks() {
+  fixtures find-conflicts-behind-carry
+  run scripts/find-conflicts.sh REPO=soodoh/example
+  expect_status 0
+  expect_call 'pr update-branch 25 -R soodoh/example'
+  expect_output 'updated=25'
 }
 
 ## check-conflict.sh and conflict-fix-result.sh with a behind PR (#107)
