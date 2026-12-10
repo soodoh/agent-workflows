@@ -36,9 +36,10 @@
 # PR that is otherwise ready qualifies: not a draft, auto-merge on, not held by
 # the owner, and every check (agent-review included) completed as SUCCESS,
 # NEUTRAL or SKIPPED. It runs `gh pr update-branch` (a merge, never a rebase) on
-# the lowest-numbered one and stops after the first success; the next merge
-# that closes an issue (or the daily sweep) runs it again. A failed update is a warning and the next candidate is
-# tried. The merge commit runs CI again; review.yml carries the passing
+# the lowest-numbered one and stops after the first success; the next sweep
+# (an issue close, a merged non-agent PR, the daily sweep or a task=sweep
+# dispatch) runs it again. A failed update is a warning and the next candidate
+# is tried. The merge commit runs CI again; review.yml carries the passing
 # agent-review over to it when the PR's own diff is unchanged.
 #
 # Environment:
