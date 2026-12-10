@@ -127,10 +127,11 @@ jobs:
 
             When the work is committed and reviewed:
             1. Run `git fetch origin main`. If main has moved, rebase onto `origin/main`, resolve conflicts (follow the repo's AGENTS.md for anything numbered, such as migrations) and run the checks again. Then push with `git push origin HEAD` in a Bash call of its own, after the rebase and checks.
-            2. Open a PR against main with `gh pr create`. Use a Conventional Commit title and put `Closes #${{ needs.gate.outputs.number }}` in the body. If the agent brief has a **Decision** heading, copy that decision and its evidence into the body, so the owner can review it after merge.
-            3. ${{ inputs.auto-merge && 'Turn on auto-merge: `gh pr merge --auto --squash`.' || 'Leave the PR for the owner to merge or close: do not turn on auto-merge.' }}
-            4. Don't close the issue yourself; the PR closes it when it merges.
-            5. Post your run notes on issue #${{ needs.gate.outputs.number }}.
+            2. Draft the PR body with `Closes #${{ needs.gate.outputs.number }}` in it. If the agent brief has a **Decision** heading, copy that decision and its evidence into the body, so the owner can review it after merge. Then check each claim in the draft against the branch before you open the PR, because the code review never saw the body. Check what the tests cover, what scripts and fixtures do, file and script names, and any follow-up the body says exists. Every follow-up the body promises must already be filed (see "Scope beyond the ticket" in the unattended rules) and linked by number. Each claim about how GitHub Actions, Claude Code or a GitHub API response behaves must cite a source (vendor docs or live read-only data) or be marked unverified. This is the rule in the Verification section of `docs/agents/workflow.md` in soodoh/agent-workflows. Also check every sentence you took from the agent brief against the branch, wherever it ended up: in the body, or in docs and comments in the diff. If one is wrong in the diff, fix it, commit and push before you open the PR. If one is wrong in the body, fix the body.
+            3. Open a PR against main with `gh pr create --body-file - <<'EOF'` and that body. Use a Conventional Commit title.
+            4. ${{ inputs.auto-merge && 'Turn on auto-merge: `gh pr merge --auto --squash`.' || 'Leave the PR for the owner to merge or close: do not turn on auto-merge.' }}
+            5. Don't close the issue yourself; the PR closes it when it merges.
+            6. Post your run notes on issue #${{ needs.gate.outputs.number }}.
           claude_args: >-
             --model ${{ needs.gate.outputs.model }}
             --effort high
