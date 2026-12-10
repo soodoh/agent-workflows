@@ -2,10 +2,12 @@
 # The owner replied on an issue or PR labelled agent-waiting: remove the label
 # and re-run the stage that was waiting, telling it the owner replied.
 #
-# On an agent PR (one escalate handed to the owner), the reply also takes the
-# PR back from the owner: it removes ready-for-human from the PR and from the
-# issues it closes, and turns auto-merge back on when AUTO_MERGE is true. The
-# fix run then re-reviews the PR if it pushes nothing.
+# On an agent PR (escalated by escalate, or one whose session asked the
+# owner), the reply also takes the PR back from the owner: it removes
+# ready-for-human from the PR and from the issues it closes, and turns
+# auto-merge back on when AUTO_MERGE is true. The fix run then re-reviews the
+# PR if it pushes nothing, unless the session asked the owner again
+# (agent-waiting); see owner-fix-result.sh.
 #
 #   agent PR                    -> fix (reason: owner)
 #   spec issue                  -> to-tickets

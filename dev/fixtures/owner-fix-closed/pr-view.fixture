@@ -1,0 +1,3 @@
+match: pr view 7 -R soodoh/example --json state,headRefOid,labels
+---
+{"state": "MERGED", "headRefOid": "abc123", "labels": []}

@@ -177,21 +177,9 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
           REPO: ${{ github.repository }}
-          NUMBER: ${{ needs.gate.outputs.number }}
-          BEFORE_SHA: ${{ needs.gate.outputs.head_sha }}
-        run: |
-          # shellcheck source=/dev/null
-          source "$AGENT_WORKFLOWS_DIR/scripts/lib/common.sh"
-          pr="$(gh pr view "$NUMBER" -R "$REPO" --json headRefOid,labels)"
-          after="$(jq -r .headRefOid <<<"$pr")"
-          if hold="$(owner_hold "$(jq -r '.labels[].name' <<<"$pr")")"; then
-            summary "PR #$NUMBER is labelled $hold; not dispatching review."
-          elif [[ "$after" == "$BEFORE_SHA" ]]; then
-            dispatch "$REPO" review "$NUMBER"
-            summary "PR #$NUMBER is still at $after; dispatched review."
-          else
-            summary "PR #$NUMBER moved to $after; the push triggers the review."
-          fi
+          PR: ${{ needs.gate.outputs.number }}
+          HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
+        run: '"$AGENT_WORKFLOWS_DIR/scripts/owner-fix-result.sh"'
 
   # A failed setup can't comment with its own token (it may have failed while
   # minting it), and the caller grants this workflow only issues: read and

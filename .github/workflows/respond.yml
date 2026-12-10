@@ -2,9 +2,9 @@ name: respond
 
 # The owner commented on an issue or PR labelled agent-waiting. Remove the
 # label and dispatch the stage that was waiting (spec -> to-tickets,
-# untriaged -> triage, agent PR -> fix, otherwise implement). On an escalated
-# agent PR it also removes ready-for-human from the PR and its issues, and
-# turns auto-merge back on unless the caller passes auto-merge: false.
+# untriaged -> triage, agent PR -> fix, otherwise implement). On an agent PR
+# it also removes ready-for-human from the PR and its issues, and turns
+# auto-merge back on unless the caller passes auto-merge: false.
 
 on:
   workflow_call:
@@ -14,7 +14,7 @@ on:
         type: string
         required: true
       auto-merge:
-        description: Turn auto-merge back on when the owner replies on an escalated agent PR. Off leaves the PR for the owner to merge or close.
+        description: Turn auto-merge back on when the owner replies on an agent PR. Off leaves the PR for the owner to merge or close.
         type: boolean
         default: true
     secrets:

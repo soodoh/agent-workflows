@@ -391,6 +391,18 @@ t_escalate_renovate_pr_gets_only_ready_for_human() {
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
 }
 
+# #54: when the PR's author can't be read, escalate adds only ready-for-human
+# and warns, rather than guessing that it is an agent PR.
+t_escalate_unreadable_author_gets_only_ready_for_human() {
+  fixtures escalate-author-unreadable review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_stderr '*could not read the author of #7*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
+}
+
 ## review rounds and BODY_FILE (scripts/review-result.sh, review_failures in scripts/lib/common.sh)
 
 # The PR has two commits with three failed or cancelled agent-review runs, but
@@ -425,8 +437,8 @@ t_review_changes_at_max_rounds_escalates() {
 }
 
 # #54: only App failures titled "Changes requested by agent review" that
-# completed after the owner's latest comment count. The owner (any case)
-# commented at 03:00: the 01:00 changes round predates it, and neither "Needs a
+# completed after the owner's latest comment count. The owner's latest comment,
+# as "Soodoh" (the match ignores case), is at 03:00: the 01:00 changes round predates it, and neither "Needs a
 # human decision" run counts, so only the 04:00 round is left and fix runs.
 t_review_rounds_reset_at_the_owner_reply() {
   fixtures review-rounds-owner-reply review-result
@@ -437,6 +449,19 @@ t_review_rounds_reset_at_the_owner_reply() {
   expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
   expect_no_call 'pr edit *'
   expect_no_call 'pr comment *'
+}
+
+# #54: the owner commented after both "changes" rounds, so neither counts and
+# this is round 1 of 2 again.
+t_review_rounds_none_count_after_the_owner_reply() {
+  fixtures review-rounds-owner-after-all review-rounds-at-max review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes MAX_ROUNDS=2 AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 0.' ||
+    fail "earlier rounds not reported in the step summary"
+  has_line "$CASE_DIR/summary" 'Dispatched fix (round 1 of 2).' || fail "round not reported in the step summary"
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
+  expect_no_call 'pr edit *'
 }
 
 t_review_body_file_is_posted_as_a_comment() {
@@ -674,6 +699,43 @@ t_respond_dry_run_only_reads() {
   expect_output 'stage=fix'
   expect_call_count 1 '*'
   expect_call 'api repos/soodoh/example/issues/7'
+}
+
+## scripts/owner-fix-result.sh after a reason=owner fix (#54)
+
+owner_fix_env=(REPO=soodoh/example PR=7 HEAD_SHA=abc123 AGENT_DISPATCH_WORKFLOW=agents.yml)
+
+t_owner_fix_unchanged_head_dispatches_review() {
+  fixtures owner-fix-unchanged
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}"
+  expect_status 0
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=review -f number=7 -f reason='
+  has_line "$CASE_DIR/summary" '- #7 is still at abc123; dispatched review.' || fail "dispatch not reported in the step summary"
+}
+
+t_owner_fix_moved_head_leaves_review_to_the_push() {
+  fixtures owner-fix-moved
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}"
+  expect_status 0
+  expect_no_call 'workflow run *'
+  has_line "$CASE_DIR/summary" '- #7 moved to def456; the push triggers the review.' || fail "move not reported in the step summary"
+}
+
+t_owner_fix_held_pr_waits_for_the_owner() {
+  fixtures owner-fix-held
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}"
+  expect_status 0
+  expect_no_call 'workflow run *'
+  # shellcheck disable=SC2016 # literal backticks in the summary line
+  has_line "$CASE_DIR/summary" '- #7 is labelled `agent-waiting`: not dispatching review.' || fail "hold not reported in the step summary"
+}
+
+t_owner_fix_closed_pr_is_left_alone() {
+  fixtures owner-fix-closed
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}"
+  expect_status 0
+  expect_no_call 'workflow run *'
+  has_line "$CASE_DIR/summary" '- #7 is MERGED: no re-review needed.' || fail "state not reported in the step summary"
 }
 
 ## owner_hold skips (scripts/lib/common.sh, #65)
