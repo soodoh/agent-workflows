@@ -16,6 +16,7 @@
 #   FILES      space-separated files to read (default prompts/*.md and
 #              .github/workflows/*.yml). A .yml or .yaml file contributes the
 #              `prompt:` of each step's `with:`; any other file is read whole.
+# Needs mikefarah's yq (preinstalled on GitHub's ubuntu runners) to read workflows.
 # Prints one `<file>: <path>` line per violation and exits 1 if there are any.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -30,6 +31,7 @@ fi
 allowed="$(sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$allowlist" | grep -v '^$' || true)"
 path_re='docs/agents/[A-Za-z0-9_.-]+\.md|\b(CODING_STANDARDS|GLOSSARY)\.md'
 
+nl=$'\n'
 violations=0
 for file in "${files[@]}"; do
   case "$file" in
@@ -44,7 +46,7 @@ for file in "${files[@]}"; do
       echo "$file: $path"
       violations=$((violations + 1))
     done < <(grep -oE "$path_re" <<<"$sentence" || true)
-  done < <(sed -E 's/([.!?])[[:space:]]+/\1\n/g' <<<"$text")
+  done < <(sed -E "s/([.!?])[[:space:]]+/\\1\\${nl}/g" <<<"$text")
 done
 
 if ((violations)); then
