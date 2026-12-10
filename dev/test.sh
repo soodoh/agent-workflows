@@ -1751,7 +1751,7 @@ t_implement_step_on_a_held_pr_with_auto_merge_off_disables_nothing() {
 }
 
 # auto-merge: false on an unheld PR: unchanged, auto-merge is turned off.
-t_implement_step_with_auto_merge_false_leaves_an_unheld_pr_alone() {
+t_implement_step_with_auto_merge_false_turns_auto_merge_off_on_an_unheld_pr() {
   fixtures implement-pr review-result
   implement_step AUTO_MERGE=false
   expect_status 0

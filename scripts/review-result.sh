@@ -204,8 +204,8 @@ fi
 
 # A passing review on a PR the owner holds publishes `success` but must not
 # leave auto-merge on: the owner's question is still open. Turn it off before
-# the check run, because once the required check is green GitHub can merge the
-# PR between the two calls. (A pass that the protected-paths override turned
+# the check run, because once the required check is green GitHub could merge
+# the PR between the two calls. (A pass that the protected-paths override turned
 # into human is handled after the check run, with the other escalating
 # verdicts.) A failed label read is reported, not fatal, as for the held-PR
 # rule below.

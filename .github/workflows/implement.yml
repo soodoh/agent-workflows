@@ -1,7 +1,9 @@
 name: implement
 
 # Implement one ready-for-agent issue with /implement and open a PR, auto-merging
-# unless the caller turns that off (agent-workflows itself: the owner merges).
+# unless the caller turns that off (agent-workflows itself: the owner merges) or
+# the PR is held for the owner (ready-for-human or agent-waiting, or labels that
+# can't be read).
 
 on:
   workflow_call:
