@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Publish a review verdict: a PR comment, the agent-review check run on the
-# head SHA, then the follow-up (dispatch fix, or hand the PR to the owner).
+# head SHA, then the follow-up (dispatch fix, hand the PR to the owner, or file
+# an upgrade issue for a Renovate PR).
 #
 # Environment:
 #   REPO, PR, HEAD_SHA   the pull request and the commit that was reviewed
 #   KIND                 agent | renovate (who wrote the PR)
 #   VERDICT              pass | changes | human | error
 #   SUMMARY              one or two sentences for the check run
-#   BODY_FILE            markdown findings to post as the PR comment (optional)
+#   BODY_FILE            markdown findings to post as the PR comment, and as the
+#                        upgrade issue body for a Renovate `changes` verdict (optional)
 #   MAX_ROUNDS           change-request rounds before escalating (default 2)
 #   PROTECTED_PATHS      whitespace-separated path prefixes that always need the owner
 #                        (default ".github/"; empty turns the check off)
@@ -125,7 +127,24 @@ case "$VERDICT" in
     escalate "$REPO" "$PR" "agent review needs a human decision on this PR: $SUMMARY"
     ;;
   changes)
-    if [[ "$KIND" != "agent" ]]; then
+    if [[ "$KIND" == "renovate" ]]; then
+      # Renovate PRs never get fix: the migration is filed as an issue for
+      # implement. The failing check keeps the PR from merging meanwhile.
+      pr_url="https://github.com/$REPO/pull/$PR"
+      existing="$(open_issue_for_pr "$REPO" "$pr_url")"
+      if [[ -n "$existing" ]]; then
+        summary "Upgrade issue #$existing already open for $pr_url; filed nothing."
+      else
+        pr_title="$(gh pr view "$PR" -R "$REPO" --json title --jq '.title')"
+        issue_url="$(file_upgrade_issue "$REPO" "$pr_url" "$pr_title" "${BODY_FILE:-/dev/null}")"
+        [[ -n "$issue_url" ]] || die "could not file the upgrade issue for $pr_url"
+        # A failed comment must not fail the step: the issue exists, so a re-run files nothing more.
+        gh pr comment "$PR" -R "$REPO" \
+          --body "Agent review found a migration this upgrade needs, so it is filed as $issue_url. This PR stays blocked until Renovate closes it." >/dev/null ||
+          warn "could not link $issue_url on PR #$PR"
+        summary "Filed upgrade issue $issue_url for $pr_url."
+      fi
+    elif [[ "$KIND" != "agent" ]]; then
       escalate "$REPO" "$PR" "agent review requested changes on this $KIND PR: $SUMMARY"
     elif ((prior >= MAX_ROUNDS)); then
       escalate "$REPO" "$PR" "agent review still requests changes after $prior fix rounds: $SUMMARY"
