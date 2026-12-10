@@ -6,7 +6,8 @@
 # travel through files and quoted variables: never eval them or put them in a
 # command string.
 
-# Most follow-ups filed per review; the rest stay in the review comment.
+# Most issues created per review; the rest stay in the review comment. Matches
+# with open issues create nothing, so they don't count.
 MAX_FOLLOW_UPS="${MAX_FOLLOW_UPS:-5}"
 
 # normalize_title TITLE: trimmed, single line, lowercase (the de-duplication key).
@@ -38,28 +39,25 @@ file_follow_ups() {
   ((count > 0)) || return 0
 
   local open_issues
-  if ! open_issues="$(gh issue list -R "$repo" --state open --limit 1000 --json number,title,url 2>/dev/null)"; then
+  if ! open_issues="$(gh issue list -R "$repo" --state open --limit 1000 --json number,title,url)"; then
     warn "could not list open issues; not filing $count follow-up(s) to avoid duplicates"
     return 0
   fi
 
-  local seen="" i title norm body url handled=0
+  local seen="" i title norm body url created=0 capped=0
   for ((i = 0; i < count; i++)); do
     title="$(jq -r --argjson i "$i" '.[$i] | if (.title | type) == "string" then .title else "" end' "$file")"
     body="$(jq -r --argjson i "$i" '.[$i] | if (.body | type) == "string" then .body else "" end' "$file")"
-    # One-line title, within GitHub's 256 character limit.
+    # One line within GitHub's 256 character limit, before the dedupe key is
+    # taken, so a long title still matches the issue filed from it.
     title="${title//$'\n'/ }"
     title="${title//$'\r'/ }"
+    title="${title:0:256}"
     norm="$(normalize_title "$title")"
     if [[ -z "$norm" ]]; then
       warn "follow-up $((i + 1)) has no title; skipping it"
       continue
     fi
-    if ((handled >= MAX_FOLLOW_UPS)); then
-      warn "more than $MAX_FOLLOW_UPS follow-ups; leaving the rest in the review comment"
-      break
-    fi
-    handled=$((handled + 1))
 
     # Same title earlier in this review, or already open in the repo.
     url="$(awk -F '\t' -v k="$norm" '$1 == k { print $2; exit }' <<<"$seen")"
@@ -70,9 +68,16 @@ file_follow_ups() {
     fi
     if [[ -n "$url" ]]; then
       seen+="$norm"$'\t'"$url"$'\n'
-      printf 'existing %s\n' "$url"
+      if [[ "$url" == "(dry run)" ]]; then printf 'would-skip %s (same title as an earlier follow-up)\n' "$title"; else printf 'existing %s\n' "$url"; fi
       continue
     fi
+
+    if ((created >= MAX_FOLLOW_UPS)); then
+      ((capped)) || warn "more than $MAX_FOLLOW_UPS new follow-ups; leaving the rest in the review comment"
+      capped=1
+      continue
+    fi
+    created=$((created + 1))
 
     if [[ "${DRY_RUN:-}" == "1" ]]; then
       seen+="$norm"$'\t'"(dry run)"$'\n'
@@ -85,7 +90,7 @@ file_follow_ups() {
       printf 'Found by the agent review of #%s at commit %s: %s\n\n' "$pr" "$sha" "$source_url"
       printf '%s\n' "$body"
     } >"$issue_body"
-    if url="$(gh issue create -R "$repo" --label "$LABEL_TRIAGE" --title "${title:0:256}" --body-file "$issue_body")"; then
+    if url="$(gh issue create -R "$repo" --label "$LABEL_TRIAGE" --title "$title" --body-file "$issue_body")"; then
       url="${url##*$'\n'}"
       seen+="$norm"$'\t'"$url"$'\n'
       printf 'filed %s\n' "$url"

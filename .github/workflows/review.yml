@@ -234,7 +234,7 @@ jobs:
             VERDICT="$(jq -r '.verdict' <<<"$RESULT")"
             SUMMARY="$(jq -r '.summary' <<<"$RESULT")"
             jq -r '.body' <<<"$RESULT" >"$BODY_FILE"
-            jq -c '.follow_ups // []' <<<"$RESULT" >"$FOLLOW_UPS_FILE" || : >"$FOLLOW_UPS_FILE"
+            jq -c '.follow_ups // [] | select(length > 0)' <<<"$RESULT" >"$FOLLOW_UPS_FILE" || : >"$FOLLOW_UPS_FILE"
           fi
           export VERDICT SUMMARY BODY_FILE FOLLOW_UPS_FILE
           review-result.sh
