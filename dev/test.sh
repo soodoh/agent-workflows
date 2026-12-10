@@ -1760,6 +1760,116 @@ t_revoke_token_handles_each_status() {
   [[ ! -e "$CASE_DIR/empty.log" ]] || fail "curl ran for an empty token"
 }
 
+## scripts/tailscale-authkey.sh, against a stub curl
+
+# stub_ts_curl: a curl in the case's bin that logs its argv (ARGV line) and the
+# URL, headers and body lines of its -K config on stdin to $CASE_DIR/curl.log.
+# It answers the OAuth token request (HTTP $STUB_TOKEN_CODE, default 200, access
+# token tskey-STUBACCESS) and the key request (HTTP $STUB_KEY_CODE, default 200,
+# key tskey-auth-STUBKEY), and fails anything else.
+stub_ts_curl() {
+  cat >"$CASE_DIR/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+log="${STUB_CURL_LOG:?}"
+printf 'ARGV %s\n' "$*" >>"$log"
+out=/dev/null
+while (($#)); do
+  case "$1" in
+    -o) out="$2"; shift ;;
+  esac
+  shift
+done
+cfg="$(cat)"
+printf 'CFG %s\n' "${cfg//$'\n'/ | }" >>"$log"
+url="$(sed -n 's/^url = "\(.*\)"$/\1/p' <<<"$cfg")"
+case "$url" in
+  */api/v2/oauth/token)
+    code="${STUB_TOKEN_CODE:-200}"
+    if [[ "$code" == 200 ]]; then body='{"access_token":"tskey-STUBACCESS","token_type":"Bearer","expires_in":3600}'
+    else body='{"error":"invalid_client","error_description":"client authentication failed"}'; fi ;;
+  */api/v2/tailnet/-/keys)
+    code="${STUB_KEY_CODE:-200}"
+    if [[ "$code" == 200 ]]; then body='{"id":"k1","key":"tskey-auth-STUBKEY"}'
+    else body='{"message":"requested tags [tag:other] are invalid or not permitted"}'; fi ;;
+  *) echo "stub curl: unexpected URL $url" >&2; exit 7 ;;
+esac
+printf '%s' "$body" >"$out"
+printf '%s' "$code"
+STUB
+  chmod +x "$CASE_DIR/bin/curl"
+}
+
+# run_authkey [NAME=VALUE...]: run tailscale-authkey.sh with a client and tags.
+run_authkey() {
+  run scripts/tailscale-authkey.sh TS_CLIENT_ID=client123 TS_SECRET=tskey-client-STUBSECRET \
+    TAGS="tag:gha-agent, tag:other" GITHUB_OUTPUT="$CASE_DIR/output" STUB_CURL_LOG="$CASE_DIR/curl.log" "$@"
+}
+
+t_tailscale_authkey_mints_a_single_use_ephemeral_key() {
+  stub_ts_curl
+  run_authkey
+  expect_status 0
+  has_line "$CASE_DIR/curl.log" 'CFG url = "https://api.tailscale.com/api/v2/oauth/token"*grant_type=client_credentials*' ||
+    fail "no client-credentials token request"
+  has_line "$CASE_DIR/curl.log" 'CFG url = "https://api.tailscale.com/api/v2/tailnet/-/keys"*Authorization: Bearer tskey-STUBACCESS*' ||
+    fail "the key request does not use the access token"
+  has_line "$CASE_DIR/curl.log" '*\"reusable\":false,\"ephemeral\":true,\"preauthorized\":true,\"tags\":[\"tag:gha-agent\",\"tag:other\"]*' ||
+    fail "the key is not single-use, ephemeral, preauthorized and tagged"
+  has_line "$CASE_DIR/curl.log" '*\"expirySeconds\":600*' || fail "the key does not expire after 600s"
+  [[ "$(cat "$CASE_DIR/output" 2>/dev/null)" == 'authkey=tskey-auth-STUBKEY' ]] ||
+    fail "GITHUB_OUTPUT is not exactly the key: $(cat "$CASE_DIR/output" 2>/dev/null)"
+  local secret
+  for secret in tskey-client-STUBSECRET tskey-STUBACCESS tskey-auth-STUBKEY; do
+    has_line "$CASE_DIR/stdout" "::add-mask::$secret" || fail "$secret is not masked"
+    if grep -v '^::add-mask::' "$CASE_DIR/stdout" "$CASE_DIR/stderr" | grep -q "$secret"; then fail "$secret reached the log"; fi
+    if grep '^ARGV ' "$CASE_DIR/curl.log" | grep -q "$secret"; then fail "$secret is in curl's argv"; fi
+  done
+}
+
+t_tailscale_authkey_reports_the_status_and_message_without_secrets() {
+  local pair
+  stub_ts_curl
+  for pair in "STUB_TOKEN_CODE=401|::error::Getting a Tailscale API token*HTTP 401: client authentication failed" \
+    "STUB_KEY_CODE=403|::error::Creating the Tailscale auth key*HTTP 403: requested tags [tag:other] are invalid or not permitted"; do
+    : >"$CASE_DIR/output"
+    run_authkey "${pair%%|*}"
+    expect_status 1
+    expect_stderr "${pair#*|}"
+    [[ ! -s "$CASE_DIR/output" ]] || fail "an output was written after a failure"
+    if grep -q 'tskey-client-STUBSECRET' "$CASE_DIR/stderr"; then fail "the OAuth secret is in the error"; fi
+  done
+  # A refused token request stops before the key request.
+  rm -f "$CASE_DIR/curl.log"
+  run_authkey STUB_TOKEN_CODE=401
+  if grep -q '/tailnet/-/keys' "$CASE_DIR/curl.log"; then fail "a key was requested without an access token"; fi
+}
+
+t_tailscale_authkey_rejects_bad_tags_and_expiry() {
+  local pair
+  stub_ts_curl
+  for pair in "TAGS=gha-agent|::error::TAGS must be a comma-separated list of tags*" \
+    "TAGS=,|::error::TAGS must be a comma-separated list of tags*" \
+    "EXPIRY_SECONDS=5|::error::EXPIRY_SECONDS must be*"; do
+    run_authkey "${pair%%|*}"
+    expect_status 1
+    expect_stderr "${pair#*|}"
+  done
+  [[ ! -s "$CASE_DIR/curl.log" ]] || fail "curl ran before the inputs were checked"
+}
+
+t_tailscale_authkey_rejects_a_credential_with_a_newline() {
+  local pair
+  stub_ts_curl
+  for pair in "TS_SECRET=tskey-client-A"$'\n'"B" "TS_CLIENT_ID=client"$'\n'"123"; do
+    run_authkey "$pair"
+    expect_status 1
+    expect_stderr "::error::a credential contains a newline*"
+    # Nothing, not even a ::add-mask:: line, may carry part of the credential.
+    [[ ! -s "$CASE_DIR/stdout" ]] || fail "stdout is not empty: $(cat "$CASE_DIR/stdout")"
+  done
+  [[ ! -s "$CASE_DIR/curl.log" ]] || fail "curl ran with a credential that has a newline"
+}
+
 ## scripts/drop-root.sh
 
 # Off a GitHub-hosted runner it must stop before any sudo call: it would delete

@@ -46,10 +46,10 @@ inputs:
     description: Workload identity audience (vars.TS_AUDIENCE). When set, the runner joins with GitHub OIDC and needs id-token write.
     default: ""
   tailscale-oauth-secret:
-    description: OAuth client secret (secrets.TS_OAUTH_SECRET). Used when no audience is set.
+    description: OAuth client secret (secrets.TS_OAUTH_SECRET). Used when no audience is set, in a run step that mints a single-use ephemeral auth key.
     default: ""
   tailscale-tags:
-    description: Tags for the ephemeral node.
+    description: Tags for the ephemeral node, comma-separated. On the OAuth path they become the tags of the minted auth key.
     default: tag:gha-agent
   proxy-base-url:
     description: Base URL of the LLM proxy (vars.AGENT_PROXY_BASE_URL).
@@ -189,13 +189,25 @@ runs:
         audience: ${{ inputs.tailscale-audience }}
         tags: ${{ inputs.tailscale-tags }}
 
+    # The OAuth secret is used only here, in a run step, to mint a single-use
+    # ephemeral key. Passing it to tailscale/github-action as oauth-secret
+    # would give that action's post step (logout, after the session) the secret
+    # again. The post step holds only the key, which is already used up.
+    - name: Mint a single-use Tailscale auth key (OAuth client)
+      id: tailscale-key
+      if: inputs.tailscale-audience == ''
+      shell: bash
+      env:
+        TS_CLIENT_ID: ${{ inputs.tailscale-client-id }}
+        TS_SECRET: ${{ inputs.tailscale-oauth-secret }}
+        TAGS: ${{ inputs.tailscale-tags }}
+      run: '"$GITHUB_ACTION_PATH/../../../scripts/tailscale-authkey.sh"'
+
     - name: Join the tailnet (OAuth client)
       if: inputs.tailscale-audience == ''
       uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
       with:
-        oauth-client-id: ${{ inputs.tailscale-client-id }}
-        oauth-secret: ${{ inputs.tailscale-oauth-secret }}
-        tags: ${{ inputs.tailscale-tags }}
+        authkey: ${{ steps.tailscale-key.outputs.authkey }}
 
     - name: Check the LLM proxy
       shell: bash
