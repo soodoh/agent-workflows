@@ -3,8 +3,8 @@
 # executable, actionlint and zizmor, at the versions pinned in
 # .github/workflows/ci.yml, then the dev/test.sh regression tests (its
 # prompt-path check needs mikefarah's yq).
-# Installs actionlint into a cache directory (checksum verified) when the right
-# version isn't on PATH; zizmor runs through pipx or uvx. Pass GH_TOKEN to enable
+# Installs actionlint and yq into a cache directory (checksum verified) when the
+# right version isn't on PATH; zizmor runs through pipx or uvx. Pass GH_TOKEN to enable
 # zizmor's online audits.
 #
 # Usage: dev/lint.sh [shellcheck]
@@ -49,6 +49,7 @@ ci=.github/workflows/ci.yml
 pin() { sed -n "s/.*$1: \([0-9][0-9.]*\).*/\1/p" "$ci" | head -1; }
 actionlint_version="$(pin ACTIONLINT_VERSION)"
 zizmor_version="$(pin ZIZMOR_VERSION)"
+yq_version="$(pin YQ_VERSION)"
 
 if ! command -v actionlint >/dev/null || [[ "$(actionlint -version | head -1)" != "$actionlint_version" ]]; then
   case "$(uname -s)-$(uname -m)" in
@@ -70,6 +71,33 @@ if ! command -v actionlint >/dev/null || [[ "$(actionlint -version | head -1)" !
       if command -v sha256sum >/dev/null; then sha256sum -c checksums.txt; else shasum -a 256 -c checksums.txt; fi
       tar xzf "$tarball" actionlint
       rm -f "$tarball" checksums.txt
+    )
+  fi
+  PATH="$dir:$PATH"
+fi
+
+if ! command -v yq >/dev/null || [[ "$(yq --version)" != *" v$yq_version" ]]; then
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) platform=linux_amd64 ;;
+    Linux-aarch64) platform=linux_arm64 ;;
+    Darwin-arm64) platform=darwin_arm64 ;;
+    Darwin-x86_64) platform=darwin_amd64 ;;
+    *) echo "no yq build for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
+  esac
+  dir="${XDG_CACHE_HOME:-$HOME/.cache}/agent-workflows/yq-$yq_version"
+  if [[ ! -x "$dir/yq" ]]; then
+    mkdir -p "$dir"
+    base="https://github.com/mikefarah/yq/releases/download/v${yq_version}"
+    (
+      cd "$dir"
+      curl -fsSLo "yq_$platform" "$base/yq_$platform"
+      # checksums-bsd has one "<ALGORITHM> (<file>) = <hash>" line per algorithm.
+      curl -fsSL "$base/checksums-bsd" | sed -n "s/^SHA256 (yq_$platform) = \\(.*\\)\$/\\1  yq_$platform/p" >checksums.txt
+      [[ -s checksums.txt ]] || { echo "no SHA256 line for yq_$platform in checksums-bsd" >&2; exit 1; }
+      if command -v sha256sum >/dev/null; then sha256sum -c checksums.txt; else shasum -a 256 -c checksums.txt; fi
+      chmod +x "yq_$platform"
+      mv "yq_$platform" yq
+      rm -f checksums.txt
     )
   fi
   PATH="$dir:$PATH"

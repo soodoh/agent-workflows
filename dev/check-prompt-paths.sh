@@ -16,9 +16,8 @@
 #   FILES      space-separated files to read (default prompts/*.md and
 #              .github/workflows/*.yml). A .yml or .yaml file contributes the
 #              `prompt:` of each step's `with:`; any other file is read whole.
-# Needs mikefarah's yq to read workflows. It is in the ubuntu-24.04 runner image
-# (yq 4.54.3 in the software list at
-# https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md).
+# Needs mikefarah's yq to read workflows. CI and dev/lint.sh install the version
+# pinned as YQ_VERSION in .github/workflows/ci.yml (checksum verified).
 # Prints one `<file>: <path>` line per violation and exits 1 if there are any.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
