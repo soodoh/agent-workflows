@@ -1,0 +1,3 @@
+match: pr view 7 -R soodoh/example --json mergeable,state,headRefOid,baseRefName,labels
+---
+{"state": "OPEN", "headRefOid": "abc123", "mergeable": "MERGEABLE", "baseRefName": "main", "labels": []}

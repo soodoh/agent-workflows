@@ -1,0 +1,5 @@
+match: api --paginate repos/soodoh/example/issues/7/comments?per_page=100 --jq *
+---
+[
+ {"user": {"login": "soodoh-agent[bot]"}, "body": "<!-- agent:conflict-fix --> abc123 base=fff9999 kind=workflow\nThis PR is behind its base, and the base changed workflow files. Dispatched a rebase, attempt 1 of 2."}
+]

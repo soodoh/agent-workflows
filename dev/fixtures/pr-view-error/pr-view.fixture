@@ -1,0 +1,4 @@
+match: pr view 7 -R soodoh/example --json *
+exit: 1
+stderr: gh: HTTP 502
+---

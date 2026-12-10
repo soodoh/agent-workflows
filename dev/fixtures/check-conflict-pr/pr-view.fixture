@@ -1,0 +1,3 @@
+match: pr view 7 -R soodoh/example --json mergeable,baseRefName,headRefOid
+---
+{"mergeable": "MERGEABLE", "baseRefName": "main", "headRefOid": "abc123"}
