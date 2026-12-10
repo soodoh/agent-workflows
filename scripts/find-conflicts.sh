@@ -25,13 +25,23 @@
 # A PR labelled ready-for-human or agent-waiting is skipped and reported: the
 # owner already holds it, so no marker, no fix and no second escalation.
 #
+# Then it brings one BEHIND agent PR up to date with its base, because the
+# ruleset requires branches to be up to date (strict required checks). Only a
+# PR that is otherwise ready qualifies: not a draft, auto-merge on, not held by
+# the owner, and every check (agent-review included) completed as SUCCESS,
+# NEUTRAL or SKIPPED. It runs `gh pr update-branch` (a merge, never a rebase) on
+# the lowest-numbered one and stops after the first success; the next merge
+# that closes an issue (or the daily sweep) runs it again. A failed update is a warning and the next candidate is
+# tried. The merge commit runs CI again; review.yml carries the passing
+# agent-review over to it when the PR's own diff is unchanged.
+#
 # Environment:
 #   REPO           owner/name
 #   MAX_ATTEMPTS   default 2
 #   MERGEABLE_TRIES, MERGEABLE_WAIT  polls of an UNKNOWN PR (default 12 x 5s)
 #   DISPATCH_RETRY_WAIT  seconds between dispatch tries after a 5xx (default 5)
 #   DRY_RUN=1      list what would happen without writing
-#   GH_TOKEN       Agent App token: issues, pull_requests write; actions write
+#   GH_TOKEN       Agent App token: contents, issues, pull_requests, actions write
 set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -63,12 +73,31 @@ unresolved_attempts() {
   printf '%s' "$unresolved"
 }
 
+# Print the PR's state (mergeability, merge state, head, base, draft flag,
+# labels, auto-merge and checks) once GitHub has computed mergeability and the
+# merge state, or as UNKNOWN after the last try.
+pr_state() {
+  local json tries=0
+  while :; do
+    json="$(gh pr view "$1" -R "$REPO" \
+      --json mergeable,mergeStateStatus,headRefOid,baseRefName,isDraft,labels,autoMergeRequest,statusCheckRollup)"
+    jq -e '.mergeable != "UNKNOWN" and .mergeStateStatus != "UNKNOWN"' <<<"$json" >/dev/null && break
+    ((++tries >= ${MERGEABLE_TRIES:-12})) && break
+    sleep "${MERGEABLE_WAIT:-5}"
+  done
+  printf '%s' "$json"
+}
+
 conflicting=()
 skipped=()
 failed=()
+behind=()
 for pr in $prs; do
-  json="$(pr_view_settled "$REPO" "$pr" headRefOid,baseRefName,isDraft,labels)"
+  json="$(pr_state "$pr")"
   [[ "$(jq -r '.mergeable' <<<"$json")" == "UNKNOWN" ]] && log "#$pr: mergeability still UNKNOWN; left for the next run"
+  if [[ "$(jq -r '.mergeStateStatus' <<<"$json")" == "BEHIND" ]]; then
+    behind+=("$pr $(jq -c . <<<"$json")")
+  fi
   [[ "$(jq -r '.mergeable' <<<"$json")" == "CONFLICTING" ]] || continue
   [[ "$(jq -r '.isDraft' <<<"$json")" == "false" ]] || continue
   if held="$(owner_hold "$(jq -r '.labels[].name' <<<"$json")")"; then
@@ -109,8 +138,65 @@ This PR conflicts with its base. Dispatched a rebase, attempt $((attempts + 1)) 
   fi
 done
 
+# behind_skip JSON: print why a BEHIND PR may not be updated yet, or nothing.
+# Only the latest run of each check counts: a workflow run superseded on the
+# same commit leaves a stale CANCELLED run beside the newer one. A queued run
+# has no startedAt yet and counts as the latest.
+behind_skip() {
+  jq -r '
+    def green: (.__typename == "CheckRun" and .status == "COMPLETED"
+                 and (.conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED")))
+               or (.__typename == "StatusContext" and .state == "SUCCESS");
+    def name: .name // .context;
+    ([.statusCheckRollup // [] | group_by([.workflowName // "", name])[]
+      | max_by(.startedAt // "9999")]) as $checks
+    | if .isDraft then "draft"
+      elif .autoMergeRequest == null then "auto-merge is off"
+      elif any($checks[]; name == "agent-review") | not then "no agent-review check"
+      elif any($checks[]; green | not) then
+        "checks not green: " + ([$checks[] | select(green | not) | name] | unique | join(", "))
+      else empty end' <<<"$1"
+}
+
+# Lowest PR number first.
+candidates=()
+while read -r pr json; do
+  [[ -n "$pr" ]] || continue
+  if held="$(owner_hold "$(jq -r '.labels[].name' <<<"$json")")"; then
+    log "PR #$pr skipped: behind its base but labelled $held, waiting on the owner"
+    skipped+=("#$pr ($held)")
+    continue
+  fi
+  reason="$(behind_skip "$json")" || reason="could not read its checks"
+  if [[ -n "$reason" ]]; then
+    log "#$pr is behind its base; not updated: $reason"
+    continue
+  fi
+  candidates+=("$pr")
+done < <(((${#behind[@]} == 0)) || printf '%s\n' "${behind[@]}" | sort -n)
+
+updated=""
+# The ${a[@]+...} form keeps an empty array legal under set -u on bash 3.2.
+for pr in ${candidates[@]+"${candidates[@]}"}; do
+  if [[ "${DRY_RUN:-}" == "1" ]]; then
+    log "#$pr is behind its base and ready: would update the branch"
+    updated="$pr"
+    break
+  fi
+  if err="$(gh pr update-branch "$pr" -R "$REPO" 2>&1)"; then
+    log "#$pr: merged the base into the branch"
+    updated="$pr"
+    break
+  fi
+  warn "could not update the branch of #$pr: ${err//$'\n'/ }"
+done
+
+dry=""
+[[ "${DRY_RUN:-}" != "1" ]] || dry=" (dry run)"
 out conflicting "${conflicting[*]:-}"
-summary "Conflicting agent PRs: ${conflicting[*]:-none}$([[ "${DRY_RUN:-}" == "1" ]] && echo ' (dry run)')"
+out updated "$updated"
+summary "Conflicting agent PRs: ${conflicting[*]:-none}$dry"
+summary "Agent PR brought up to date with its base: ${updated:+#}${updated:-none}$dry"
 ((${#skipped[@]} == 0)) || summary "Skipped, waiting on the owner: ${skipped[*]}"
 if ((${#failed[@]} > 0)); then
   summary "Dispatch failed, no attempt recorded (the next sweep retries): ${failed[*]}"
