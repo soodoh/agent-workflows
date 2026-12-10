@@ -88,7 +88,8 @@ jobs:
           echo "NOTES_FILE=$RUNNER_TEMP/retro/notes.json" >>"$GITHUB_ENV"
           # The notes this retro will review, fixed before the session starts.
           # The mark job marks exactly these, from this output.
-          echo "note-ids=$(jq -c '[.[].id]' "$RUNNER_TEMP/retro/notes.json")" >>"$GITHUB_OUTPUT"
+          note_ids="$(jq -c '[.[].id]' "$RUNNER_TEMP/retro/notes.json")"
+          echo "note-ids=$note_ids" >>"$GITHUB_OUTPUT"
 
       - name: Check the automation repo
         if: steps.due.outputs.run == 'true'
@@ -202,6 +203,7 @@ jobs:
           REPO: ${{ github.repository }}
           NOTE_IDS: ${{ needs.retro.outputs.note-ids }}
         run: |
+          [[ -n "$NOTE_IDS" ]] || { echo "::error::the retro job passed no note ids"; exit 1; }
           mkdir -p "$RUNNER_TEMP/retro"
           # mark-retro-notes.sh reads only .id and rejects non-numeric ids.
           jq -c '[.[] | {id: .}]' <<<"$NOTE_IDS" >"$RUNNER_TEMP/retro/notes.json"
