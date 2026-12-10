@@ -94,6 +94,11 @@ jobs:
   # update-branch` does) keeps that pass when the PR's own diff is unchanged.
   # This job compares git history only: no secrets, no credentials in the
   # checkout, and nothing from the PR runs. carry-review.sh lists the conditions.
+  # Every step has continue-on-error, so a failed step leaves the job (and its
+  # check run) green with a warning instead of a failed check that keeps the
+  # unblock sweep from bringing the PR up to date. `carry` is true only when
+  # the compare step succeeded and printed carry=true; otherwise carry-pass is
+  # skipped and the full review runs, as before.
   carry:
     needs: gate
     if: needs.gate.outputs.ok == 'true' && needs.gate.outputs.kind != 'owner'
@@ -102,24 +107,39 @@ jobs:
     permissions:
       contents: read
     outputs:
-      carry: ${{ steps.compare.outputs.carry }}
+      carry: ${{ steps.compare.outcome == 'success' && steps.compare.outputs.carry || '' }}
       from: ${{ steps.compare.outputs.from }}
     steps:
-      - uses: soodoh/agent-workflows/.github/actions/tools@main
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: tools
+        continue-on-error: true
+        uses: soodoh/agent-workflows/.github/actions/tools@main
+      - id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate.outputs.head_sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Compare the PR's own diff with its first parent's
         id: compare
+        continue-on-error: true
         env:
           HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
           BASE_REF: ${{ needs.gate.outputs.base_ref }}
         run: carry-review.sh compare
+      - name: Report a failed step
+        if: contains(steps.*.outcome, 'failure')
+        env:
+          TOOLS: ${{ steps.tools.outcome }}
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          COMPARE: ${{ steps.compare.outcome }}
+        run: echo "::warning::A carry step failed (tools $TOOLS, checkout $CHECKOUT, compare $COMPARE), so agent-review is not carried over and the full review runs."
 
   # Checks that the first parent's agent-review from the App passed, then posts
-  # the carried check on the new head. The review job runs unless this succeeds.
+  # the carried check on the new head. The review job runs unless this job
+  # carried the check over (`carried` is true). Every step has continue-on-error,
+  # as in carry: `carried` is true only when the publish step succeeded and
+  # printed carry=true, and a failed step leaves the job green with a warning.
   carry-pass:
     needs: [gate, carry]
     if: needs.carry.outputs.carry == 'true'
@@ -130,11 +150,14 @@ jobs:
       deployment: false
     permissions: {}
     outputs:
-      carried: ${{ steps.publish.outputs.carry }}
+      carried: ${{ steps.publish.outcome == 'success' && steps.publish.outputs.carry || '' }}
     steps:
-      - uses: soodoh/agent-workflows/.github/actions/tools@main
+      - id: tools
+        continue-on-error: true
+        uses: soodoh/agent-workflows/.github/actions/tools@main
       - name: Mint the check token
         id: token
+        continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.AGENT_APP_ID }}
@@ -142,16 +165,26 @@ jobs:
           permission-checks: write
       - name: Carry agent-review over to the new head
         id: publish
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
           FROM: ${{ needs.carry.outputs.from }}
         run: carry-review.sh publish
+      - name: Report a failed step
+        if: contains(steps.*.outcome, 'failure')
+        env:
+          TOOLS: ${{ steps.tools.outcome }}
+          TOKEN: ${{ steps.token.outcome }}
+          PUBLISH: ${{ steps.publish.outcome }}
+        run: echo "::warning::A carry-pass step failed (tools $TOOLS, token $TOKEN, publish $PUBLISH), so agent-review is not carried over and the full review runs."
 
   review:
     needs: [gate, carry, carry-pass]
-    # !cancelled(): run the full review when carry or carry-pass failed or was skipped.
+    # !cancelled(): run the full review when carry or carry-pass was skipped or
+    # still failed (a timeout; a failed step leaves them green, with carry or
+    # carried unset).
     if: >-
       !cancelled() &&
       needs.gate.outputs.ok == 'true' && needs.gate.outputs.kind != 'owner' &&

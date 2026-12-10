@@ -1,0 +1,3 @@
+match: api repos/soodoh/example/compare/bbb2222...abc7 --jq .status
+---
+{"status": "behind"}

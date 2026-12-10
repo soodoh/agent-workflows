@@ -1,0 +1,5 @@
+match: api --paginate repos/soodoh/example/issues/7/comments?per_page=100 --jq *
+---
+[
+ {"user": {"login": "soodoh-agent[bot]"}, "body": "@soodoh GitHub refused to bring this PR up to date with its base at abc7 (`gh pr update-branch` failed with a workflow-permission error). <!-- agent:update-refused -->"}
+]
