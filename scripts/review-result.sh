@@ -78,7 +78,21 @@ case "$VERDICT" in
     escalate "$REPO" "$PR" "agent review needs a human decision on this PR: $SUMMARY"
     ;;
   changes)
-    if [[ "$KIND" != "agent" ]]; then
+    if [[ "$KIND" == "renovate" ]]; then
+      # Renovate PRs never get fix: the migration is filed as an issue for
+      # implement. The failing check keeps the PR from merging meanwhile.
+      pr_url="https://github.com/$REPO/pull/$PR"
+      existing="$(open_issue_for_pr "$REPO" "$pr_url")"
+      if [[ -n "$existing" ]]; then
+        summary "Upgrade issue #$existing already open for $pr_url; filed nothing."
+      else
+        pr_title="$(gh pr view "$PR" -R "$REPO" --json title --jq '.title')"
+        issue_url="$(file_upgrade_issue "$REPO" "$PR" "$pr_title" "${BODY_FILE:-/dev/null}")"
+        gh pr comment "$PR" -R "$REPO" \
+          --body "Agent review found a migration this upgrade needs, so it is filed as $issue_url for an agent to implement. This PR stays blocked until Renovate closes it." >/dev/null
+        summary "Filed upgrade issue $issue_url for $pr_url."
+      fi
+    elif [[ "$KIND" != "agent" ]]; then
       escalate "$REPO" "$PR" "agent review requested changes on this $KIND PR: $SUMMARY"
     elif ((prior >= MAX_ROUNDS)); then
       escalate "$REPO" "$PR" "agent review still requests changes after $prior fix rounds: $SUMMARY"

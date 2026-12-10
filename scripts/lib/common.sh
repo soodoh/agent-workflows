@@ -198,6 +198,54 @@ escalate() {
   gh pr comment "$pr" -R "$repo" --body "@$AGENT_OWNER $message" >/dev/null
 }
 
+# upgrade_title PR_TITLE: the title of the issue that upgrades a dependency,
+# from a Renovate PR title. Strips a Conventional Commit prefix, then a leading
+# "update" and "dependency" (any case): `chore(deps): update dependency jsdom
+# to v31` gives `Upgrade jsdom to v31`. A title that doesn't start with
+# "update" after the prefix gives `Upgrade: <PR title>`.
+upgrade_title() {
+  local title="$1" rest
+  rest="$(sed -E 's/^[A-Za-z]+(\([^)]*\))?!?:[[:space:]]+//' <<<"$title")"
+  if grep -qiE '^update[[:space:]]+' <<<"$rest"; then
+    rest="$(sed -E 's/^[Uu][Pp][Dd][Aa][Tt][Ee][[:space:]]+//; s/^[Dd][Ee][Pp][Ee][Nn][Dd][Ee][Nn][Cc][Yy][[:space:]]+//' <<<"$rest")"
+    printf 'Upgrade %s' "$rest"
+  else
+    printf 'Upgrade: %s' "$title"
+  fi
+}
+
+# open_issue_for_pr REPO PR_URL: number of an open issue whose body contains
+# PR_URL, or nothing. Lists issues instead of searching because GitHub's search
+# index lags. The URL must not run on into more digits (pull/5 vs pull/56).
+open_issue_for_pr() {
+  gh issue list -R "$1" --state open --limit 500 --json number,body |
+    jq -r --arg url "$2" \
+      '($url | gsub("[.]"; "\\.")) as $re
+       | [.[] | select(.body // "" | test($re + "([^0-9]|$)")) | .number] | first // empty'
+}
+
+# demote_headings: shift markdown headings down two levels (stdin to stdout),
+# so pasted findings can't create `## Out of Scope` and make is_spec treat the
+# issue as a spec.
+demote_headings() { sed -E 's/^(#{1,6})([[:space:]])/\1##\2/'; }
+
+# file_upgrade_issue REPO PR PR_TITLE BODY_FILE: open an issue for implement to
+# upgrade the dependency a Renovate PR bumps; prints the issue URL.
+file_upgrade_issue() {
+  local repo="$1" pr="$2" pr_title="$3" body_file="$4" url file
+  url="https://github.com/$repo/pull/$pr"
+  file="$(mktemp)"
+  {
+    printf 'Renovate PR: %s\n\n' "$url"
+    printf 'The bump and the migration happen together on an agent branch: implement bumps the dependency itself, and Renovate then closes its own PR. Do not push to the Renovate branch.\n\n'
+    printf '### Review findings\n\n'
+    if [[ -s "$body_file" ]]; then demote_headings <"$body_file"; fi
+  } >"$file"
+  gh issue create -R "$repo" --title "$(upgrade_title "$pr_title")" --body-file "$file" \
+    --label enhancement --label "$LABEL_READY"
+  rm -f "$file"
+}
+
 # agent_app_slug: the Agent App's slug, from its bot login.
 agent_app_slug() { printf '%s' "${AGENT_BOT%\[bot\]}"; }
 
