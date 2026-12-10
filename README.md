@@ -185,7 +185,7 @@ A change to `default.json` reaches all four repos on Renovate's next run there. 
 
 ## Developing
 
-CI runs `shellcheck`, `actionlint` (which also checks `run:` blocks) and `zizmor` on every PR. Run them locally, at CI's pinned versions, with `dev/lint.sh`.
+CI runs `shellcheck`, `actionlint` (which also checks `run:` blocks) and `zizmor` on every PR. Run them locally, at CI's pinned versions, with `dev/lint.sh`. The shellcheck step calls `dev/lint.sh shellcheck`, so the list of linted shell files lives only in `dev/lint.sh`.
 
 The scripts take their inputs from the environment and print `key=value` lines, so they can be dry-run against a real repo with your own `gh` login, for example `ACTOR=soodoh scripts/gate.sh issue implement soodoh/openfit 106` or `DRY_RUN=1 REPO=soodoh/openfit scripts/find-unblocked.sh`.
 
