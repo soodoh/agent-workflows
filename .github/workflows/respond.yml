@@ -34,6 +34,16 @@ jobs:
     if: github.actor == 'soodoh' && github.event.comment.user.login == 'soodoh'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # One respond run per thread at a time. respond.sh checks agent-waiting,
+    # then acts (files the upgrade issue, comments, removes labels, dispatches),
+    # so two quick replies would both pass the check and act twice. A queued
+    # run re-reads the thread and sees what the one before it left. Never
+    # cancel: a cancelled run can leave a half-done write. Per number, so
+    # replies on other threads don't wait. Keep the name different from any
+    # group the caller uses, or the two deadlock.
+    concurrency:
+      group: agent-respond-${{ github.repository }}-${{ inputs.number }}
+      queue: max
     environment:
       name: agents
       deployment: false
