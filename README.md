@@ -52,7 +52,7 @@ Reusable workflows call the composite actions as `soodoh/agent-workflows/.github
 2. Run the bootstrap script (below).
 3. Add the secrets to the `agents` environment.
 4. Copy [`templates/agents.yml`](templates/agents.yml) to `.github/workflows/agents.yml`. Check the CI workflow name under `on.workflow_run.workflows`.
-5. Add `.github/CODEOWNERS` with `.github/ @soodoh`, so changes to workflows need the owner's review. The review job also refuses to pass PRs that touch `.github/` (see "Merge gate").
+5. Add `.github/CODEOWNERS` with `.github/ @soodoh`, so changes to workflows need the owner's review. The review workflow's publish job also refuses to pass PRs that touch `.github/` (see "Merge gate").
 6. Run the bootstrap again with `--ruleset` once the App ID is known, so `agent-review` becomes a required check.
 7. Run `gh workflow run agents.yml -f task=smoke` and read the step summary.
 
