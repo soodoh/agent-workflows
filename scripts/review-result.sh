@@ -8,7 +8,8 @@
 #   KIND                 agent | renovate (who wrote the PR)
 #   VERDICT              pass | changes | human | error
 #   SUMMARY              one or two sentences for the check run
-#   BODY_FILE            markdown findings to post as the PR comment (optional)
+#   BODY_FILE            markdown findings to post as the PR comment, and as the
+#                        upgrade issue body for a Renovate `changes` verdict (optional)
 #   MAX_ROUNDS           change-request rounds before escalating (default 2)
 #   PROTECTED_PATHS      space-separated path prefixes that always need the owner
 #                        (default ".github/"; empty turns the check off)
@@ -88,10 +89,10 @@ case "$VERDICT" in
         summary "Upgrade issue #$existing already open for $pr_url; filed nothing."
       else
         pr_title="$(gh pr view "$PR" -R "$REPO" --json title --jq '.title')"
-        issue_url="$(file_upgrade_issue "$REPO" "$PR" "$pr_title" "${BODY_FILE:-/dev/null}")"
+        issue_url="$(file_upgrade_issue "$REPO" "$pr_url" "$pr_title" "${BODY_FILE:-/dev/null}")"
         # A failed comment must not fail the step: the issue exists, so a re-run files nothing more.
         gh pr comment "$PR" -R "$REPO" \
-          --body "Agent review found a migration this upgrade needs, so it is filed as $issue_url for an agent to implement. This PR stays blocked until Renovate closes it." >/dev/null ||
+          --body "Agent review found a migration this upgrade needs, so it is filed as $issue_url. This PR stays blocked until Renovate closes it." >/dev/null ||
           warn "could not link $issue_url on PR #$PR"
         summary "Filed upgrade issue $issue_url for $pr_url."
       fi
