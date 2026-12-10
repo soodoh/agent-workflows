@@ -2,7 +2,11 @@
 
 ## Vendored skills policy
 
-`.agents/skills/` is vendored from `mattpocock/skills` and tracked by `skills-lock.json`. `.claude/skills` is a symlink to it so Claude Code loads the same skills. Keep `.agents/skills/` unmodified; put repo rules here or in `AGENTS.md`.
+`.agents/skills/` is vendored from `mattpocock/skills` and tracked by `skills-lock.json`, which pins each skill to an upstream commit. Keep `.agents/skills/` unmodified; put repo rules here or in `AGENTS.md`.
+
+- **Where agent runs get skills.** `agent-setup` links each `.agents/skills/<name>` of this repo's `@main` checkout (`$AGENT_WORKFLOWS_DIR`) into `~/.claude/skills/<name>` on the runner, so every agent run in every consumer repo loads them as user-level (personal) skills. Claude Code ranks personal over project, so they override a consumer's own `.claude/skills` copy with the same name (see [claude-code-and-github-api-behaviour.md](claude-code-and-github-api-behaviour.md#claude-code-skill-precedence)). Here, `.claude/skills` is also a symlink to `.agents/skills`, so local sessions load the same skills.
+- **How updates arrive.** The `skills-sync` workflow runs weekly (or by dispatch) the pinned skills CLI with `update -p -y` and opens or updates one PR on `skills-sync` (outside `agent/*`, so the review agent reads it but no fix agent edits it). The CLI runs in a job with no token; a separate job in the `agents` environment pushes. The owner reads and merges it. To update by hand, run the same command at the version pinned in `.github/workflows/skills-sync.yml` and commit both `.agents/skills/` and `skills-lock.json`.
+- **Drift check.** The `skills drift` job in CI restores the skills from `skills-lock.json` into an empty directory with the pinned CLI and `--frozen-lockfile`, and fails if `diff -r` against `.agents/skills/` shows any difference, including a skill folder the lock doesn't list.
 
 ## Verification
 
