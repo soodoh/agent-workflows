@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# gh wrapper for agent runs. Since 2.106, gh detects coding agents from their
+# environment variables and prints a "hint: ... use gh event listen" block to
+# stderr after PR commands. That block buries the PR URL, costs context on every
+# call and tells the agent to wait, which the unattended prompt forbids. gh has
+# no opt-out yet (https://github.com/cli/cli/issues/15113), so run the real gh
+# without the variables it detects. Remove this wrapper once an opt-out exists.
+set -euo pipefail
+# A set CDPATH makes `cd` print the directory it enters, which breaks the
+# comparisons below.
+unset CDPATH
+
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+self_file="$(readlink -f -- "${BASH_SOURCE[0]}")"
+
+# The real gh is the first one on PATH that is not this wrapper. Skip this
+# directory and anything that resolves to this file (a symlink in another PATH
+# directory would otherwise make the wrapper exec itself forever). Empty PATH
+# entries mean the current directory and are skipped on purpose.
+real=""
+IFS=: read -r -a dirs <<<"${PATH:-}"
+for dir in "${dirs[@]}"; do
+  [[ -n "$dir" && -d "$dir" ]] || continue
+  [[ "$(cd "$dir" && pwd -P)" != "$self" ]] || continue
+  if [[ -x "$dir/gh" && ! -d "$dir/gh" ]]; then
+    [[ "$(readlink -f -- "$dir/gh")" != "$self_file" ]] || continue
+    real="$dir/gh"
+    break
+  fi
+done
+if [[ -z "$real" ]]; then
+  echo "gh wrapper: no gh found on PATH outside $self" >&2
+  exit 127
+fi
+
+# The variables gh detects an agent from, as listed in cli/cli
+# internal/agents/detect.go@v2.106.0. Diff this list against that file after a
+# gh upgrade. Variables that gh only checks for presence are always unset.
+unset_args=(
+  -u ANTIGRAVITY_AGENT
+  -u AI_AGENT
+  -u AUGMENT_AGENT
+  -u CLAUDECODE
+  -u CLAUDE_CODE
+  -u CLAUDE_CODE_IS_COWORK
+  -u CODEX_CI
+  -u CODEX_SANDBOX
+  -u CODEX_THREAD_ID
+  -u COPILOT_CLI
+  -u CURSOR_AGENT
+  -u CURSOR_EXTENSION_HOST_ROLE
+  -u CURSOR_TRACE_ID
+  -u GEMINI_CLI
+  -u GOOSE_PROVIDER
+  -u OPENCODE
+  -u REPL_ID
+)
+# gh also matches these generic variables by value. Unset them only when they
+# match, so other tools keep their own AGENT and TERM_PROGRAM.
+[[ "${AGENT-}" != "amp" ]] || unset_args+=(-u AGENT)
+[[ "${TERM_PROGRAM-}" != "kiro" ]] || unset_args+=(-u TERM_PROGRAM)
+# Not covered: gh also detects "pi" when PATH contains /.pi/agent. Removing it
+# would change PATH for the command, so the wrapper leaves it alone.
+
+exec env "${unset_args[@]}" "$real" "$@"

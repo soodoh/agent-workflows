@@ -24,6 +24,7 @@ The session ends as soon as you stop, so finish every step before your final mes
 - Follow the repo's `AGENTS.md`, including its changeset and verification rules.
 - Write commit messages without `Co-authored-by` or `Generated with` trailers.
 - Don't edit `.github/` unless the issue asks for it.
+- Never push a workflow to a branch you won't open a PR from. The one exception is a probe, and only when the issue asks for `.github/` changes: in `soodoh/agent-workflows` only (never `openfit`, `openbudget` or `openstudy`), on an `agent/<n>-probe` branch. It must declare top-level `permissions: {}` with no job-level `permissions:`, trigger only on `push` to that branch, use no `environment`, secrets, `id-token` or job-level `uses:`, and set `timeout-minutes` on every job. Delete the branch in the same session and link its run URLs in your run notes.
 
 ## Where to file issues
 
@@ -38,6 +39,8 @@ When you find a bug or a suspected hazard outside the current task, track it in 
 1. Search this repository's open issues for the same problem, for example with `gh issue list --state open --search "<keywords>"`.
 2. If one matches, comment on it with what you saw and a link to the current issue or PR.
 3. If none matches, file a new issue labelled `bug` and `needs-triage` that references the current issue or PR. Say in the body what you confirmed and what you didn't.
+
+A session whose token can't write issues still does step 1, but doesn't try to comment or file. It reports the problem through the output channel its task prompt names for it (the review's `follow_ups`), and when an open issue already matches, it cites that issue in its output instead of adding a duplicate.
 
 ## Scope beyond the ticket
 

@@ -20,6 +20,7 @@ jobs:
     env:
       ACTIONLINT_VERSION: 1.7.12 # renovate: datasource=github-releases depName=rhysd/actionlint
       ZIZMOR_VERSION: 1.33.1 # renovate: datasource=pypi depName=zizmor
+      YQ_VERSION: 4.54.3 # renovate: datasource=github-releases depName=mikefarah/yq
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,6 +34,14 @@ jobs:
           curl -fsSL "$base/actionlint_${ACTIONLINT_VERSION}_checksums.txt" | grep " $tarball\$" | sha256sum -c -
           tar xzf "$tarball" actionlint
           sudo mv actionlint /usr/local/bin/
+
+      - name: Install yq
+        # The prompt-path check in dev/test.sh reads workflow YAML with it.
+        run: |
+          base="https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}"
+          curl -fsSLo yq_linux_amd64 "$base/yq_linux_amd64"
+          curl -fsSL "$base/checksums-bsd" | sed -n 's/^SHA256 (yq_linux_amd64) = \(.*\)$/\1  yq_linux_amd64/p' | sha256sum -c -
+          sudo install -m 0755 yq_linux_amd64 /usr/local/bin/yq
 
       - name: shellcheck
         run: shellcheck --version && dev/lint.sh shellcheck

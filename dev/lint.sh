@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Run the CI checks locally: shellcheck, a check that the scripts are committed
 # executable, actionlint and zizmor, at the versions pinned in
-# .github/workflows/ci.yml, then the dev/test.sh regression tests.
+# .github/workflows/ci.yml, then the dev/test.sh regression tests (its
+# prompt-path check needs mikefarah's yq, which dev/yq-path.sh installs the same
+# way when it isn't on PATH).
 # Installs actionlint into a cache directory (checksum verified) when the right
 # version isn't on PATH; zizmor runs through pipx or uvx. Pass GH_TOKEN to enable
 # zizmor's online audits.
@@ -20,7 +22,7 @@ case "${1-}" in
 esac
 
 echo "shellcheck"
-shellcheck scripts/*.sh scripts/lib/*.sh dev/*.sh dev/stub-gh
+shellcheck scripts/*.sh scripts/lib/*.sh dev/*.sh dev/stub-gh bin/gh
 
 # Scripts that are run directly must be 100755 in the index, which is what gets
 # committed and checked out. scripts/lib/*.sh is sourced, so it is exempt: the
@@ -32,7 +34,7 @@ checked=0
 while IFS=$' \t' read -r file_mode _ _ file; do
   checked=$((checked + 1))
   [[ "$file_mode" == 100755 ]] || not_executable+=("$file")
-done < <(git ls-files -s -- ':(glob)scripts/*.sh' ':(glob)dev/*.sh' dev/stub-gh)
+done < <(git ls-files -s -- ':(glob)scripts/*.sh' ':(glob)dev/*.sh' dev/stub-gh bin/gh)
 # A failed git ls-files in the process substitution above isn't seen by set -e.
 ((checked > 0)) || { echo "file modes: git ls-files listed no scripts" >&2; exit 1; }
 if ((${#not_executable[@]})); then

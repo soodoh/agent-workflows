@@ -157,6 +157,22 @@ open_blockers() {
   if ((listed > summary)); then printf '%s' "$listed"; else printf '%s' "$summary"; fi
 }
 
+# pr_view_settled REPO NUMBER [FIELDS]: print the PR as JSON with `mergeable`
+# plus the comma-separated extra FIELDS, once GitHub has computed mergeability.
+# GitHub computes it lazily and reads UNKNOWN until then, so this asks again up
+# to MERGEABLE_TRIES times (default 12), MERGEABLE_WAIT seconds apart (default
+# 5). After the last try it prints the PR with mergeable still UNKNOWN.
+pr_view_settled() {
+  local json tries=0
+  while :; do
+    json="$(gh pr view "$2" -R "$1" --json "mergeable${3:+,$3}")"
+    [[ "$(jq -r '.mergeable' <<<"$json")" != "UNKNOWN" ]] && break
+    ((++tries >= ${MERGEABLE_TRIES:-12})) && break
+    sleep "${MERGEABLE_WAIT:-5}"
+  done
+  printf '%s' "$json"
+}
+
 # open_agent_prs REPO NUMBER: open PR numbers on agent/<NUMBER>-* branches.
 open_agent_prs() {
   gh pr list -R "$1" --state open --limit 200 --json number,headRefName \
@@ -366,6 +382,8 @@ RETRO_MARKER="<!-- agent:retro-reviewed -->"
 CONFLICT_FIX_MARKER="<!-- agent:conflict-fix -->"
 # Posted on an issue when an implement run ends without a PR.
 NO_PR_MARKER="<!-- agent:no-pr -->"
+# Posted on an issue or PR when agent setup fails (scripts/report-setup-failure.sh).
+SETUP_FAILURE_MARKER="<!-- agent:setup-failure -->"
 
 # marker_comments REPO NUMBER MARKER: bodies of the Agent App's comments on an
 # issue or PR that contain MARKER, one JSON string per line.

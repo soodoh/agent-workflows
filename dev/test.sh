@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Regression tests for the guard scripts, run offline against dev/stub-gh.
+# Regression tests for the guard scripts, run offline against dev/stub-gh, and
+# the check of the repo's own prompt text (dev/check-prompt-paths.sh, which
+# installs a pinned yq into the cache on first use, via dev/yq-path.sh).
 #
 # Each case is a function named t_<name>. It runs in a subshell with a fresh
 # temp dir ($CASE_DIR) and gh log. A passing case prints `ok` and its name; a
@@ -37,6 +39,9 @@ else
   echo "dev/test.sh needs timeout or gtimeout (on macOS: brew install coreutils)" >&2
   exit 1
 fi
+# run sets HOME to the case's temp dir, so pass the real cache root through or
+# dev/yq-path.sh would download yq again in every case.
+CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 # Remove the current case's temp dir if the run is interrupted.
 trap '[[ -z "${CASE_DIR:-}" ]] || rm -rf "$CASE_DIR"' EXIT
 
@@ -48,13 +53,13 @@ fixtures() {
 }
 
 # run SCRIPT [NAME=VALUE...]: run SCRIPT with only these variables (plus PATH,
-# HOME, RUNNER_TEMP, GITHUB_STEP_SUMMARY and the stub's), with stdin from
+# HOME, XDG_CACHE_HOME, RUNNER_TEMP, GITHUB_STEP_SUMMARY and the stub's), with stdin from
 # /dev/null and a 60s timeout on the script run. Sets $status, and writes
 # $CASE_DIR/stdout and $CASE_DIR/stderr.
 run() {
   local script="$1"
   shift
-  env -i PATH="$CASE_DIR/bin:$PATH" HOME="$CASE_DIR" RUNNER_TEMP="$CASE_DIR/runner" \
+  env -i PATH="$CASE_DIR/bin:$PATH" HOME="$CASE_DIR" XDG_CACHE_HOME="$CACHE_HOME" RUNNER_TEMP="$CASE_DIR/runner" \
     GITHUB_STEP_SUMMARY="$CASE_DIR/summary" \
     STUB_GH_FIXTURES="${STUB_GH_FIXTURES:-}" STUB_GH_LOG="$CASE_DIR/gh.log" "$@" \
     "${timeout[@]}" "$ROOT/$script" </dev/null >"$CASE_DIR/stdout" 2>"$CASE_DIR/stderr"
@@ -113,6 +118,17 @@ expect_call() {
 }
 expect_no_call() {
   if has_line "$CASE_DIR/gh.log" "$1"; then fail "unexpected gh call: $1"; fi
+}
+
+# expect_call_count N PATTERN: exactly N gh calls match PATTERN.
+expect_call_count() {
+  local want="$1" line pattern n=0
+  pattern="$(glob "$2")"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    # shellcheck disable=SC2053 # the right side is a glob on purpose
+    [[ "$line" == $pattern ]] && n=$((n + 1))
+  done <"$CASE_DIR/gh.log"
+  [[ "$n" == "$want" ]] || fail "$n gh calls match, expected $want: $2"
 }
 
 run_case() {
@@ -406,6 +422,135 @@ t_review_body_file_is_posted_as_a_comment() {
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
 }
 
+
+## review follow-ups (scripts/lib/follow-ups.sh), through review-result.sh
+
+# write_review_files: write the review comment body and set follow_up_env, the
+# variables that point the script at it and at $CASE_DIR/follow-ups.json (which
+# the case writes itself).
+write_review_files() {
+  printf '## Findings\n\nSomething is wrong.\n' >"$CASE_DIR/body.md"
+  follow_up_env=("BODY_FILE=$CASE_DIR/body.md" "FOLLOW_UPS_FILE=$CASE_DIR/follow-ups.json")
+}
+
+# A human verdict is terminal: a new follow-up is filed as a needs-triage issue
+# and one that matches an open issue (trimmed, any case) is only linked.
+t_review_follow_ups_filed_on_human() {
+  write_review_files
+  cat >"$CASE_DIR/follow-ups.json" <<'EOF'
+[{"title": "Parser drops the last token", "body": "Steps to reproduce."},
+ {"title": "existing bug in the parser", "body": "Already tracked."}]
+EOF
+  fixtures review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human "${follow_up_env[@]}"
+  expect_status 0
+  expect_call_count 1 'issue create *'
+  expect_call 'issue create -R soodoh/example --label needs-triage --title Parser drops the last token --body-file * <<< Found by the agent review of #7 at commit abc123: https://github.com/soodoh/example/pull/7#issuecomment-1\n\nSteps to reproduce.'
+  expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *### Follow-ups*- Filed: https://github.com/soodoh/example/issues/21*- Already open: https://github.com/soodoh/example/issues/5*'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+}
+
+t_review_follow_ups_filed_on_pass() {
+  write_review_files
+  printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-no-protected-path review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=pass "${follow_up_env[@]}"
+  expect_status 0
+  expect_call_count 1 'issue create *--title Deferred cleanup --body-file *'
+  expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *- Filed: https://github.com/soodoh/example/issues/21*'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
+}
+
+# A changes round that dispatches fix files nothing and leaves no links.
+t_review_follow_ups_held_on_a_fix_round() {
+  write_review_files
+  printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-dispatch-fix review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml "${follow_up_env[@]}"
+  expect_status 0
+  expect_no_call 'issue list *'
+  expect_no_call 'issue create *'
+  expect_no_call 'api -X PATCH *'
+  expect_stderr '::notice::not filing review follow-ups on a changes round that dispatches fix*'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
+}
+
+# Once the review has failed MAX_ROUNDS times, changes escalates, so it files.
+t_review_follow_ups_filed_when_changes_escalates() {
+  write_review_files
+  printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-two-failed-rounds review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes "${follow_up_env[@]}"
+  expect_status 0
+  expect_call_count 1 'issue create *'
+  expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *- Filed: *'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call 'workflow run *'
+}
+
+# Renovate reviews read untrusted release notes, so they never file.
+t_review_follow_ups_ignored_on_renovate() {
+  write_review_files
+  printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=pass PROTECTED_PATHS= "${follow_up_env[@]}"
+  expect_status 0
+  expect_no_call 'issue list *'
+  expect_no_call 'issue create *'
+  expect_no_call 'api -X PATCH *'
+  expect_stderr '::notice::ignoring review follow-ups on a renovate PR*'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
+}
+
+# At most 5 issues per review; each one left over is named in a warning, and
+# a title repeated in the same review (here with a backslash) is filed and
+# listed once.
+t_review_follow_ups_cap_and_in_review_duplicates() {
+  write_review_files
+  cat >"$CASE_DIR/follow-ups.json" <<'EOF'
+[{"title": "One", "body": "b"}, {"title": "Fix C:\\temp path", "body": "b"},
+ {"title": "fix c:\\temp PATH ", "body": "b"}, {"title": "Three", "body": "b"},
+ {"title": "Four", "body": "b"}, {"title": "Five", "body": "b"},
+ {"title": "Six", "body": "b"}, {"title": "Seven", "body": "b"}]
+EOF
+  fixtures review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human "${follow_up_env[@]}"
+  expect_status 0
+  expect_call_count 5 'issue create *'
+  expect_call_count 1 'issue create *--title Fix C:\temp path --body-file *'
+  expect_stderr '::warning::not filed (cap of 5 reached; left in the review comment): Six'
+  expect_stderr '::warning::not filed (cap of 5 reached; left in the review comment): Seven'
+  expect_call_count 1 'api -X PATCH *'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
+}
+
+# A title that matches an open issue is linked and doesn't count toward the cap.
+t_review_follow_ups_open_match_creates_nothing() {
+  write_review_files
+  printf '[{"title": "Existing bug in the parser", "body": "b"}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human "${follow_up_env[@]}"
+  expect_status 0
+  expect_no_call 'issue create *'
+  expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *- Already open: https://github.com/soodoh/example/issues/5*'
+}
+
+# A gh failure while filing only warns: the check run is still created.
+t_review_follow_ups_failure_does_not_stop_the_check_run() {
+  write_review_files
+  printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-follow-ups-create-fails review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human "${follow_up_env[@]}"
+  expect_status 0
+  expect_call_count 1 'issue create *'
+  expect_stderr '::warning::could not file follow-up 1; it stays in the review comment'
+  expect_no_call 'api -X PATCH *'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+}
+
 ## scripts/pr-closed.sh
 
 closed_env=(REPO=soodoh/example NUMBER=9)
@@ -560,6 +705,159 @@ t_find_conflicts_dry_run_logs_the_unresolved_count() {
   expect_stderr '#7 conflicts at abc123 after 0 unresolved rebase attempt(s): would fix'
   expect_no_call 'workflow run *'
   expect_no_call 'pr comment *'
+}
+
+## dev/check-prompt-paths.sh
+
+# prompt_paths LINE...: run the check on fixture prompt text, one line per
+# argument, written to $CASE_DIR/p.md, with the real allowlist.
+prompt_paths() {
+  printf '%s\n' "$@" >"$CASE_DIR/p.md"
+  run dev/check-prompt-paths.sh FILES="$CASE_DIR/p.md"
+}
+
+# expect_violations N: stdout holds exactly N violation lines.
+expect_violations() {
+  [[ "$(wc -l <"$CASE_DIR/stdout")" -eq "$1" ]] || fail "expected $1 violation lines, got: $(tr '\n' '|' <"$CASE_DIR/stdout")"
+}
+
+t_prompt_paths_pass_on_main_prompts() {
+  run dev/check-prompt-paths.sh
+  expect_status 0
+  expect_violations 0
+}
+
+# With nothing allowed, the real tree's known mentions are reported, so the case
+# above can't pass by scanning nothing (for example if yq returned no prompts).
+t_prompt_paths_scan_real_prompts() {
+  : >"$CASE_DIR/empty.txt"
+  run dev/check-prompt-paths.sh ALLOWLIST="$CASE_DIR/empty.txt"
+  expect_status 1
+  expect_output '.github/workflows/triage.yml: docs/agents/issue-tracker.md'
+  expect_output '.github/workflows/to-tickets.yml: docs/agents/issue-tracker.md'
+  expect_output '.github/workflows/retro.yml: CODING_STANDARDS.md'
+}
+
+t_prompt_paths_missing_allowlist_is_an_error() {
+  printf 'See GLOSSARY.md.\n' >"$CASE_DIR/p.md"
+  run dev/check-prompt-paths.sh ALLOWLIST="$CASE_DIR/nope.txt" FILES="$CASE_DIR/p.md"
+  expect_status 2
+  expect_stderr '*allowlist*missing*'
+}
+
+t_prompt_paths_flag_path_not_in_allowlist() {
+  prompt_paths 'Read docs/agents/workflow.md before you start.'
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: docs/agents/workflow.md"
+  expect_violations 1
+}
+
+t_prompt_paths_read_yaml_prompt_blocks() {
+  cat >"$CASE_DIR/w.yml" <<'YAML'
+on: workflow_call
+jobs:
+  call:
+    uses: ./.github/workflows/other.yml
+  agent:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo docs/agents/ignored.md
+      - with:
+          prompt: |
+            Follow docs/agents/issue-tracker.md.
+            Then read docs/agents/workflow.md.
+YAML
+  run dev/check-prompt-paths.sh FILES="$CASE_DIR/w.yml"
+  expect_status 1
+  expect_output "$CASE_DIR/w.yml: docs/agents/workflow.md"
+  expect_violations 1
+}
+
+t_prompt_paths_accept_root_files_flag_other_docs_agents() {
+  prompt_paths 'See GLOSSARY.md and CODING_STANDARDS.md.' 'Also see docs/agents/other.md.'
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: docs/agents/other.md"
+  expect_violations 1
+}
+
+t_prompt_paths_flag_root_file_missing_from_allowlist() {
+  printf 'docs/agents/domain.md\n' >"$CASE_DIR/allow.txt"
+  printf 'See GLOSSARY.md.\n' >"$CASE_DIR/p.md"
+  run dev/check-prompt-paths.sh ALLOWLIST="$CASE_DIR/allow.txt" FILES="$CASE_DIR/p.md"
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: GLOSSARY.md"
+}
+
+t_prompt_paths_accept_allowlisted_and_bare_directory() {
+  prompt_paths 'Follow docs/agents/issue-tracker.md and CODING_STANDARDS.md.' \
+    'Steering files: AGENTS.md, docs/agents/, .claude/.'
+  expect_status 0
+  expect_violations 0
+}
+
+t_prompt_paths_exempt_sentence_naming_automation_repo() {
+  prompt_paths 'This is the rule in the Verification section of docs/agents/workflow.md in soodoh/agent-workflows.'
+  expect_status 0
+}
+
+t_prompt_paths_second_sentence_does_not_exempt() {
+  prompt_paths 'Read docs/agents/workflow.md. The source is soodoh/agent-workflows.'
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: docs/agents/workflow.md"
+}
+
+t_prompt_paths_exemption_covers_only_its_sentence() {
+  prompt_paths 'Read docs/agents/workflow.md in soodoh/agent-workflows. Then read docs/agents/other.md.'
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: docs/agents/other.md"
+  expect_violations 1
+}
+
+## scripts/report-setup-failure.sh (#139)
+
+setup_env=(REPO=soodoh/example NUMBER=7 RUN_URL=https://example.test/run/2)
+
+t_setup_failure_implement_comments_on_the_first_failure() {
+  fixtures setup-failure-fresh setup-failure-write
+  run scripts/report-setup-failure.sh "${setup_env[@]}" KIND=implement
+  expect_status 0
+  expect_call_count 1 'issue comment 7 -R soodoh/example --body @soodoh agent setup failed before the session started, so no code was written: https://example.test/run/2. *\n<!-- agent:setup-failure -->'
+  expect_no_call 'pr comment *'
+}
+
+t_setup_failure_fix_names_the_redispatch() {
+  fixtures setup-failure-fresh setup-failure-write
+  run scripts/report-setup-failure.sh "${setup_env[@]}" KIND=fix REASON=review
+  expect_status 0
+  expect_call_count 1 'pr comment 7 -R soodoh/example --body @soodoh agent setup failed before the fix session started, so nothing was pushed: https://example.test/run/2. *gh workflow run agents.yml --ref main -f task=fix -f number=7 -f reason=review*\n<!-- agent:setup-failure -->'
+  expect_no_call 'issue comment *'
+}
+
+# The latest agent comment is already a setup-failure comment: a human's
+# comment, or a person quoting the marker, doesn't end the streak.
+t_setup_failure_stays_quiet_during_a_streak() {
+  fixtures setup-failure-streak setup-failure-write
+  run scripts/report-setup-failure.sh "${setup_env[@]}" KIND=implement
+  expect_status 0
+  expect_stderr '::notice::#7 already has an unanswered setup-failure comment; not pinging again'
+  expect_no_call 'issue comment *'
+  expect_no_call 'pr comment *'
+}
+
+# A later agent comment (the run notes of a run that got through setup) ends the streak.
+t_setup_failure_pings_again_after_the_streak_resets() {
+  fixtures setup-failure-reset setup-failure-write
+  run scripts/report-setup-failure.sh "${setup_env[@]}" KIND=fix REASON=ci
+  expect_status 0
+  expect_call_count 1 'pr comment 7 -R soodoh/example --body @soodoh agent setup failed before the fix session started*'
+}
+
+t_setup_failure_comments_when_the_comments_cannot_be_read() {
+  fixtures setup-failure-unreadable setup-failure-write
+  run scripts/report-setup-failure.sh "${setup_env[@]}" KIND=implement
+  expect_status 0
+  expect_stderr '::warning::could not read the comments on #7; posting the setup-failure comment anyway'
+  expect_call_count 1 'issue comment 7 -R soodoh/example --body @soodoh agent setup failed*'
 }
 
 if (($#)); then
