@@ -23,7 +23,7 @@ concurrency:
 
 env:
   ARTIFACT: synced-skills
-  SKILLS_VERSION: 1.9.1 # renovate: datasource=npm depName=skills
+  SKILLS_VERSION: 1.10.1 # renovate: datasource=npm depName=skills
 
 jobs:
   update:
