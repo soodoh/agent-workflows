@@ -1,0 +1,3 @@
+match: api repos/soodoh/example/pulls/7 --jq .user.login
+---
+{"user": {"login": "renovate[bot]"}}

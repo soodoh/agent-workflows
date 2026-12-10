@@ -307,7 +307,7 @@ t_review_protected_path_needs_human() {
   expect_status 0
   expect_output 'https://github.com/soodoh/example/runs/1'
   expect_call 'api -X POST repos/soodoh/example/check-runs --input - --jq .html_url <<< *"conclusion": "failure"*"title": "Needs a human decision"*.github/workflows/ci.yml*'
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review needs a human decision*'
 }
 
@@ -337,7 +337,7 @@ t_escalate_disables_auto_merge() {
   run scripts/review-result.sh "${review_env[@]}" VERDICT=human
   expect_status 0
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
   expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
   expect_call 'pr merge 7 -R soodoh/example --disable-auto'
   expect_call 'issue edit 12 -R soodoh/example --add-label ready-for-human --remove-label ready-for-agent'
@@ -372,12 +372,35 @@ t_escalate_continues_when_disable_auto_fails() {
   run scripts/review-result.sh "${review_env[@]}" VERDICT=human
   expect_status 0
   expect_call 'pr merge 7 -R soodoh/example --disable-auto'
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
   expect_call 'issue edit 12 -R soodoh/example --add-label ready-for-human --remove-label ready-for-agent'
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
   expect_stderr '::warning::could not turn off auto-merge on #7: GraphQL: Resource not accessible by integration (disablePullRequestAutoMerge)'
   has_line "$CASE_DIR/summary" '- Auto-merge may still be on for soodoh/example#7: turning it off failed (GraphQL: Resource not accessible by integration (disablePullRequestAutoMerge))' ||
     fail "failed --disable-auto not reported in the step summary"
+}
+
+# #54: escalate adds agent-waiting only on an Agent App PR, so a Renovate PR
+# gets only ready-for-human.
+t_escalate_renovate_pr_gets_only_ready_for_human() {
+  fixtures escalate-renovate-author review-result
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=human PROTECTED_PATHS=
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
+}
+
+# #54: when the PR's author can't be read, escalate adds only ready-for-human
+# and warns, rather than guessing that it is an agent PR.
+t_escalate_unreadable_author_gets_only_ready_for_human() {
+  fixtures escalate-author-unreadable review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_stderr '*could not read the author of #7*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
 }
 
 ## review rounds and BODY_FILE (scripts/review-result.sh, review_failures in scripts/lib/common.sh)
@@ -408,9 +431,37 @@ t_review_changes_at_max_rounds_escalates() {
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*"title": "Changes requested by agent review"*'
   has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 2.' ||
     fail "earlier rounds not reported in the step summary"
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review still requests changes after 2 fix rounds: Looks good'
   expect_no_call 'workflow run *'
+}
+
+# #54: only App failures titled "Changes requested by agent review" that
+# completed after the owner's latest comment count. The owner's latest comment,
+# as "Soodoh" (the match ignores case), is at 03:00: the 01:00 changes round predates it, and neither "Needs a
+# human decision" run counts, so only the 04:00 round is left and fix runs.
+t_review_rounds_reset_at_the_owner_reply() {
+  fixtures review-rounds-owner-reply review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes MAX_ROUNDS=2 AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 1.' ||
+    fail "earlier rounds not reported in the step summary"
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr comment *'
+}
+
+# #54: the owner commented after both "changes" rounds, so neither counts and
+# this is round 1 of 2 again.
+t_review_rounds_none_count_after_the_owner_reply() {
+  fixtures review-rounds-owner-after-all review-rounds-at-max review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes MAX_ROUNDS=2 AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 0.' ||
+    fail "earlier rounds not reported in the step summary"
+  has_line "$CASE_DIR/summary" 'Dispatched fix (round 1 of 2).' || fail "round not reported in the step summary"
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
+  expect_no_call 'pr edit *'
 }
 
 t_review_body_file_is_posted_as_a_comment() {
@@ -448,7 +499,7 @@ EOF
   expect_call 'issue create -R soodoh/example --label needs-triage --title Parser drops the last token --body-file * <<< Found by the agent review of #7 at commit abc123: https://github.com/soodoh/example/pull/7#issuecomment-1\n\nSteps to reproduce.'
   expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *### Follow-ups*- Filed: https://github.com/soodoh/example/issues/21*- Already open: https://github.com/soodoh/example/issues/5*'
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
 }
 
 t_review_follow_ups_filed_on_pass() {
@@ -486,7 +537,7 @@ t_review_follow_ups_filed_when_changes_escalates() {
   expect_status 0
   expect_call_count 1 'issue create *'
   expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *- Filed: *'
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
   expect_no_call 'workflow run *'
 }
 
@@ -548,7 +599,7 @@ t_review_follow_ups_failure_does_not_stop_the_check_run() {
   expect_stderr '::warning::could not file follow-up 1; it stays in the review comment'
   expect_no_call 'api -X PATCH *'
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
 }
 
 ## scripts/pr-closed.sh
@@ -616,6 +667,77 @@ t_pr_closed_unmerged_closes_issue_not_planned() {
   expect_call 'issue close 12 -R soodoh/example --reason not planned --comment PR #9 was closed without merging*'
 }
 
+## scripts/respond.sh on an escalated agent PR (#54)
+
+respond_env=(REPO=soodoh/example NUMBER=7 COMMENTER=soodoh AGENT_DISPATCH_WORKFLOW=agents.yml)
+
+t_respond_agent_pr_resumes_and_turns_auto_merge_on() {
+  fixtures respond-agent-pr
+  run scripts/respond.sh "${respond_env[@]}" AUTO_MERGE=true
+  expect_status 0
+  expect_output 'stage=fix'
+  expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human'
+  expect_call 'issue edit 12 -R soodoh/example --remove-label ready-for-human'
+  expect_call 'issue edit 13 -R soodoh/example --remove-label ready-for-human'
+  expect_call 'pr merge 7 -R soodoh/example --auto --squash'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=owner'
+}
+
+t_respond_agent_pr_leaves_auto_merge_off() {
+  fixtures respond-agent-pr
+  run scripts/respond.sh "${respond_env[@]}" AUTO_MERGE=false
+  expect_status 0
+  expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human'
+  expect_no_call 'pr merge *'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=owner'
+}
+
+t_respond_dry_run_only_reads() {
+  fixtures respond-agent-pr
+  run scripts/respond.sh "${respond_env[@]}" AUTO_MERGE=true DRY_RUN=1
+  expect_status 0
+  expect_output 'stage=fix'
+  expect_call_count 1 '*'
+  expect_call 'api repos/soodoh/example/issues/7'
+}
+
+## scripts/owner-fix-result.sh after a reason=owner fix (#54)
+
+owner_fix_env=(REPO=soodoh/example PR=7 HEAD_SHA=abc123 AGENT_DISPATCH_WORKFLOW=agents.yml)
+
+t_owner_fix_unchanged_head_dispatches_review() {
+  fixtures owner-fix-unchanged
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}"
+  expect_status 0
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=review -f number=7 -f reason='
+  has_line "$CASE_DIR/summary" '- #7 is still at abc123; dispatched review.' || fail "dispatch not reported in the step summary"
+}
+
+t_owner_fix_moved_head_leaves_review_to_the_push() {
+  fixtures owner-fix-moved
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}"
+  expect_status 0
+  expect_no_call 'workflow run *'
+  has_line "$CASE_DIR/summary" '- #7 moved to def456; the push triggers the review.' || fail "move not reported in the step summary"
+}
+
+t_owner_fix_held_pr_waits_for_the_owner() {
+  fixtures owner-fix-held
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}"
+  expect_status 0
+  expect_no_call 'workflow run *'
+  # shellcheck disable=SC2016 # literal backticks in the summary line
+  has_line "$CASE_DIR/summary" '- #7 is labelled `agent-waiting`: not dispatching review.' || fail "hold not reported in the step summary"
+}
+
+t_owner_fix_closed_pr_is_left_alone() {
+  fixtures owner-fix-closed
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}"
+  expect_status 0
+  expect_no_call 'workflow run *'
+  has_line "$CASE_DIR/summary" '- #7 is MERGED: no re-review needed.' || fail "state not reported in the step summary"
+}
+
 ## owner_hold skips (scripts/lib/common.sh, #65)
 
 t_ci_failure_skips_pr_held_by_owner() {
@@ -668,7 +790,7 @@ t_find_conflicts_escalates_after_unresolved_attempts() {
   expect_status 0
   expect_call 'api repos/soodoh/example/compare/aaa1111...abc123 --jq .status'
   expect_call 'api repos/soodoh/example/compare/bbb2222...abc123 --jq .status'
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
   expect_call "pr comment 7 -R soodoh/example --body @soodoh this PR still conflicts with its base after 2 rebase attempts that didn't resolve the conflict."
   expect_no_call 'workflow run *'
   expect_no_call 'api repos/soodoh/example/branches/*'
@@ -681,7 +803,7 @@ t_find_conflicts_legacy_and_failed_compare_count_as_unresolved() {
   run scripts/find-conflicts.sh "${conflict_env[@]}"
   expect_status 0
   expect_stderr '::warning::could not compare bbb2222 with abc123; counting that rebase attempt as unresolved'
-  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
   expect_call "pr comment 7 -R soodoh/example --body @soodoh this PR still conflicts with its base after 2 rebase attempts that didn't resolve the conflict."
   expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=8 -f reason=conflict'
   expect_call 'pr comment 8 -R soodoh/example --body <!-- agent:conflict-fix --> def456 base=fff9999\nThis PR conflicts with its base. Dispatched a rebase, attempt 1 of 2.'

@@ -11,7 +11,8 @@
 #   SUMMARY              one or two sentences for the check run
 #   BODY_FILE            markdown findings to post as the PR comment, and as the
 #                        upgrade issue body for a Renovate `changes` verdict (optional)
-#   MAX_ROUNDS           change-request rounds before escalating (default 2)
+#   MAX_ROUNDS           "changes" rounds before escalating (default 2); only rounds
+#                        since the owner's latest PR comment count (review_failures)
 #   PROTECTED_PATHS      whitespace-separated path prefixes that always need the owner
 #                        (default ".github/"; empty turns the check off)
 #   RENOVATE_USES_EXEMPT true | false (default false; review.yml always sets it from
@@ -99,7 +100,7 @@ fi
 
 case "$VERDICT" in
   pass) conclusion=success title="Approved by agent review" ;;
-  changes) conclusion=failure title="Changes requested by agent review" ;;
+  changes) conclusion=failure title="$REVIEW_CHANGES_TITLE" ;;
   human) conclusion=failure title="Needs a human decision" ;;
   # cancelled blocks the merge like failure but isn't counted as a review round.
   error) conclusion=cancelled title="Agent review did not finish" ;;

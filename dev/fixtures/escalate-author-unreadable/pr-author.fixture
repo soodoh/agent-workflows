@@ -1,0 +1,4 @@
+match: api repos/soodoh/example/pulls/7 --jq .user.login
+exit: 1
+stderr: HTTP 502: Bad Gateway
+---

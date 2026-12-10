@@ -169,6 +169,18 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: '"$AGENT_WORKFLOWS_DIR/scripts/conflict-fix-result.sh"'
 
+      # An owner reply that needed no code leaves the failed agent-review check
+      # on the head commit, and no push triggers a new review. A push does. A
+      # session that asked the owner again (agent-waiting) waits for the reply.
+      - name: Re-review if the owner's reply pushed nothing
+        if: always() && steps.setup.outcome == 'success' && steps.setup.outputs.pr-open != 'false' && inputs.reason == 'owner'
+        env:
+          GH_TOKEN: ${{ steps.setup.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.gate.outputs.number }}
+          HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
+        run: '"$AGENT_WORKFLOWS_DIR/scripts/owner-fix-result.sh"'
+
   # A failed setup can't comment with its own token (it may have failed while
   # minting it), and the caller grants this workflow only issues: read and
   # pull-requests: read, so github.token can't write either. This job runs no
