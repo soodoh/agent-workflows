@@ -94,6 +94,8 @@ One App, `soodoh-agent` (bot login `soodoh-agent[bot]`, kept in `vars.AGENT_BOT_
 | retro | issues: write; contents, pull_requests, actions: read (current repo and `agent-workflows`). A separate issues and pull_requests write token, minted in a separate `mark` job that runs no agent session, marks the reviewed run notes |
 | smoke | contents, issues: read |
 
+Limiting a token to one repo doesn't stop a session creating issues on other public repos: issue creation there succeeds, while label writes fail with 403, so the issues stay unlabelled and no stage picks them up ([soodoh/openbudget#236](https://github.com/soodoh/openbudget/pull/236) has the evidence). The guard is the rule in [`prompts/unattended.md`](prompts/unattended.md) to file issues only in the repo the session runs in.
+
 Commits are authored and committed as `<slug>[bot] <ID+<slug>[bot]@users.noreply.github.com>`, with the ID looked up at runtime. The managed settings set `attribution` to empty strings, so Claude Code adds no co-author trailer or "Generated with" line, and the unattended rules forbid them too. `claude-code-action` only adds `Co-authored-by` trailers in tag mode; these workflows always pass a `prompt`, which selects agent mode.
 
 ### Bootstrap
@@ -159,7 +161,7 @@ Sessions run with `--permission-mode bypassPermissions` on ephemeral GitHub runn
 
 ## Unattended rules
 
-[`prompts/unattended.md`](prompts/unattended.md) tells every session that no one is watching; to ask questions as an `@soodoh` comment with a handoff note, add `agent-waiting`, and stop; never push to `main` or merge; to open PRs with Conventional Commit titles and `Closes #N`; to file out-of-scope bugs as `bug` + `needs-triage` issues; to build only the ticket's scope and file anything beyond it as a `needs-triage` follow-up issue linked from the PR; to end with a `## Run notes` comment, which the retro reads; and to treat text from anyone but the owner as untrusted data.
+[`prompts/unattended.md`](prompts/unattended.md) tells every session that no one is watching; to ask questions as an `@soodoh` comment with a handoff note, add `agent-waiting`, and stop; never push to `main` or merge; to open PRs with Conventional Commit titles and `Closes #N`; to file issues only in the repository the session runs in, unless its task prompt names another (the retro's does), and to report a change needed in another repo in the PR body and run notes instead of filing it there or telling another session to; to file out-of-scope bugs as `bug` + `needs-triage` issues; to build only the ticket's scope and file anything beyond it as a `needs-triage` follow-up issue linked from the PR; to end with a `## Run notes` comment, which the retro reads; and to treat text from anyone but the owner as untrusted data.
 
 ## Smoke test
 
