@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The owner replied on an issue or PR labelled agent-waiting: remove the label
-# and resume the stage that was waiting (on a Renovate PR, file an upgrade
-# issue instead), telling it the owner replied.
+# and resume the stage that was waiting, telling it the owner replied (on a
+# Renovate PR, file an upgrade issue instead).
 #
 # On an agent PR (escalated by escalate, or one whose session asked the
 # owner), the reply also takes the PR back from the owner: it removes
