@@ -1,0 +1,3 @@
+match: issue create -R soodoh/example --title Upgrade jsdom to v31 --body-file * --label enhancement --label ready-for-agent
+---
+https://github.com/soodoh/example/issues/20

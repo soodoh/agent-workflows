@@ -386,19 +386,29 @@ t_escalate_continues_when_disable_auto_fails() {
     fail "failed --disable-auto not reported in the step summary"
 }
 
-# #54: escalate adds agent-waiting only on an Agent App PR, so a Renovate PR
-# gets only ready-for-human.
-t_escalate_renovate_pr_gets_only_ready_for_human() {
+# #63: escalate adds agent-waiting on a Renovate PR too, so the owner's reply
+# reaches respond, and the comment says what a reply does.
+t_escalate_renovate_pr_gets_agent_waiting() {
   fixtures escalate-renovate-author review-result
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=human PROTECTED_PATHS=
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *Reply on this PR to have an agent upgrade issue filed*'
+}
+
+# #63: a PR by anyone else gets only ready-for-human.
+t_escalate_other_pr_gets_only_ready_for_human() {
+  fixtures escalate-other-author review-result
   run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=human PROTECTED_PATHS=
   expect_status 0
   expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
   expect_no_call '*agent-waiting*'
+  expect_no_call '*Reply on this PR*'
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
 }
 
 # #54: when the PR's author can't be read, escalate adds only ready-for-human
-# and warns, rather than guessing that it is an agent PR.
+# and warns, rather than guessing that it is an agent or Renovate PR.
 t_escalate_unreadable_author_gets_only_ready_for_human() {
   fixtures escalate-author-unreadable review-result
   run scripts/review-result.sh "${review_env[@]}" VERDICT=human
@@ -800,6 +810,107 @@ t_respond_dry_run_only_reads() {
   expect_output 'stage=fix'
   expect_call_count 1 '*'
   expect_call 'api repos/soodoh/example/issues/7'
+}
+
+## scripts/respond.sh on an escalated Renovate PR (#63)
+
+renovate_issue_body='Renovate PR: https://github.com/soodoh/example/pull/7\n\nThe bump and the migration happen together on an agent branch: implement bumps the dependency itself, and Renovate then closes its own PR. Do not push to the Renovate branch.\n\nThe owner replied on the Renovate PR after agent review escalated it. Their reply, quoted below, is the decision: upgrade the dependency as it says.\n\n### Decision\n\n'
+
+t_respond_renovate_pr_files_the_upgrade_issue() {
+  fixtures respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99
+  expect_status 0
+  expect_output 'stage=upgrade-issue'
+  expect_call "issue create -R soodoh/example --title Upgrade jsdom to v31 --body-file * --label enhancement --label ready-for-agent <<< ${renovate_issue_body}> Go ahead, but keep the old option.\n> \n> ## Out of Scope\n> the docs\n> \n> \`\`\`\n> ## Non-Goals\n> \`\`\`"
+  expect_call_count 1 'issue create *'
+  expect_call 'pr comment 7 -R soodoh/example --body Your reply is filed as https://github.com/soodoh/example/issues/20 *'
+  expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human'
+  expect_no_call 'workflow run *'
+  expect_no_call 'pr merge *'
+  expect_no_call 'pr edit *'
+  expect_no_call 'api -X *'
+  has_line "$CASE_DIR/summary" 'Owner replied on #7; filed upgrade issue https://github.com/soodoh/example/issues/20.' ||
+    fail "filing not reported in the step summary"
+}
+
+# Without COMMENT_ID (a manual run) the owner's latest comment is the decision.
+t_respond_renovate_pr_without_comment_id_quotes_the_latest_owner_comment() {
+  fixtures respond-renovate-latest respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}"
+  expect_status 0
+  expect_call "issue create -R soodoh/example --title Upgrade jsdom to v31 --body-file * --label enhancement --label ready-for-agent <<< ${renovate_issue_body}> Upgrade it.\n> \n> Keep \`old\` flag."
+  expect_no_call 'api repos/soodoh/example/issues/comments/*'
+}
+
+t_respond_renovate_pr_dry_run_only_reads() {
+  fixtures respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99 DRY_RUN=1
+  expect_status 0
+  expect_output 'stage=upgrade-issue'
+  expect_call_count 1 '*'
+  expect_call 'api repos/soodoh/example/issues/7'
+}
+
+# A second reply, or an open issue that already links the PR: nothing is filed
+# or commented, and the labels still come off because the reply settles it.
+t_respond_renovate_pr_with_an_open_issue_files_nothing() {
+  fixtures respond-renovate-existing respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99
+  expect_status 0
+  expect_no_call 'issue create *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'api repos/soodoh/example/issues/comments/*'
+  expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human'
+  has_line "$CASE_DIR/summary" 'Upgrade issue #20 already open for https://github.com/soodoh/example/pull/7; filed nothing.' ||
+    fail "existing issue not reported in the step summary"
+}
+
+# The issue exists, so a failed link comment only warns and the labels come off.
+t_respond_renovate_pr_comment_failure_only_warns() {
+  fixtures respond-renovate-comment-fails respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99
+  expect_status 0
+  expect_stderr '::warning::could not link https://github.com/soodoh/example/issues/20 on PR #7'
+  expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human'
+}
+
+# When filing fails, the script fails before the labels come off, so the owner
+# can reply again.
+t_respond_renovate_pr_keeps_the_labels_when_filing_fails() {
+  fixtures respond-renovate-create-fails respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99
+  expect_status 1
+  expect_no_call 'pr comment *'
+  expect_no_call 'issue edit *'
+}
+
+t_respond_renovate_pr_rejects_a_non_numeric_comment_id() {
+  fixtures respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID='99/../../x'
+  expect_status 1
+  expect_no_call 'issue create *'
+  expect_no_call 'issue edit *'
+}
+
+t_respond_renovate_pr_ignores_other_commenters() {
+  fixtures respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENTER=someone COMMENT_ID=99
+  expect_status 0
+  expect_call_count 0 '*'
+}
+
+t_respond_closed_renovate_pr_does_nothing() {
+  fixtures respond-renovate-closed respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99
+  expect_status 0
+  expect_call_count 1 '*'
+}
+
+t_respond_renovate_pr_without_agent_waiting_does_nothing() {
+  fixtures respond-renovate-no-waiting respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99
+  expect_status 0
+  expect_call_count 1 '*'
 }
 
 ## scripts/owner-fix-result.sh after a reason=owner fix (#54)

@@ -4,7 +4,9 @@ name: respond
 # label and dispatch the stage that was waiting (spec -> to-tickets,
 # untriaged -> triage, agent PR -> fix, otherwise implement). On an agent PR
 # it also removes ready-for-human from the PR and its issues, and turns
-# auto-merge back on unless the caller passes auto-merge: false.
+# auto-merge back on unless the caller passes auto-merge: false. On an open
+# Renovate PR that review escalated, the reply files an upgrade issue for
+# implement (quoting the reply as the decision) and dispatches nothing.
 
 on:
   workflow_call:
@@ -55,5 +57,6 @@ jobs:
           REPO: ${{ github.repository }}
           NUMBER: ${{ inputs.number }}
           COMMENTER: ${{ github.event.comment.user.login }}
+          COMMENT_ID: ${{ github.event.comment.id }}
           AUTO_MERGE: ${{ inputs.auto-merge }}
         run: respond.sh

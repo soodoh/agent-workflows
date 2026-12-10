@@ -1,0 +1,3 @@
+match: issue list -R soodoh/example --state open --limit 500 --json number,body
+---
+[{"number": 3, "body": "Unrelated: https://github.com/soodoh/example/pull/70 and https://github.com/soodoh/example/pull/71"}]

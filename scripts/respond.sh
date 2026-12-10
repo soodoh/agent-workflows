@@ -10,16 +10,31 @@
 # (agent-waiting); see owner-fix-result.sh.
 #
 #   agent PR                    -> fix (reason: owner)
+#   open Renovate PR            -> upgrade-issue (see below)
 #   spec issue                  -> to-tickets
 #   untriaged issue             -> triage
 #   any other issue             -> implement
 #
+# On an open Renovate PR that agent review escalated (escalate gives it
+# agent-waiting), the reply files an `Upgrade <dep> to vN` issue for implement
+# with the reply quoted under `### Decision` (file_upgrade_issue), labelled
+# enhancement and ready-for-agent, so the App's label event starts implement.
+# It files nothing when an open issue already contains the PR's URL, comments
+# the link on the PR only when it filed one, then removes agent-waiting and
+# ready-for-human from the PR. Nothing is dispatched and nothing is pushed to
+# the Renovate branch.
+#
 # Environment:
 #   REPO, NUMBER, COMMENTER   the thread and who commented
+#   COMMENT_ID                the comment that woke this run; its body is the
+#                             decision on a Renovate PR (default: the owner's
+#                             latest conversation comment on the PR)
 #   AUTO_MERGE=true           turn auto-merge back on for an agent PR (default off)
 #   DRY_RUN=1                 print the stage without writing
 #   GH_TOKEN                  Agent App token: issues, actions, pull_requests and
 #                             contents write (contents for the auto-merge toggle)
+# Output: stage=<fix|to-tickets|triage|implement|upgrade-issue>. Exit 0, also
+# when there is nothing to do; non-zero when a write fails.
 set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -35,9 +50,16 @@ stage=""
 reason="owner-replied"
 if [[ "$(jq -r 'has("pull_request")' <<<"$json")" == "true" ]]; then
   author="$(jq -r '.user.login' <<<"$json")"
-  is_agent_bot "$author" || { notice "PR #$NUMBER is by $author; nothing to resume"; exit 0; }
-  stage=fix
-  reason=owner
+  if is_agent_bot "$author"; then
+    stage=fix
+    reason=owner
+  elif is_renovate "$author"; then
+    [[ "$(jq -r '.state' <<<"$json")" == "open" ]] || { notice "Renovate PR #$NUMBER is not open"; exit 0; }
+    stage=upgrade-issue
+  else
+    notice "PR #$NUMBER is by $author; nothing to resume"
+    exit 0
+  fi
 elif is_spec "$(jq -r '.body // ""' <<<"$json")"; then
   stage=to-tickets
 elif has_label "$labels" "$LABEL_TRIAGE" ||
@@ -49,6 +71,37 @@ fi
 
 out stage "$stage"
 if [[ "${DRY_RUN:-}" == "1" ]]; then exit 0; fi
+
+if [[ "$stage" == "upgrade-issue" ]]; then
+  pr_url="https://github.com/$REPO/pull/$NUMBER"
+  existing="$(open_issue_for_pr "$REPO" "$pr_url")"
+  if [[ -n "$existing" ]]; then
+    summary "Upgrade issue #$existing already open for $pr_url; filed nothing."
+  else
+    if [[ -n "${COMMENT_ID:-}" ]]; then
+      [[ "$COMMENT_ID" =~ ^[0-9]+$ ]] || die "COMMENT_ID is not a number: $COMMENT_ID"
+      decision="$(gh api "repos/$REPO/issues/comments/$COMMENT_ID" --jq '.body')"
+    else
+      decision="$(owner_last_comment_body "$REPO" "$NUMBER")"
+    fi
+    [[ -n "$decision" ]] || die "no owner comment found on #$NUMBER to use as the decision"
+    body_file="$(mktemp)"
+    printf '%s\n' "$decision" >"$body_file"
+    # Run in the current shell so a failure of the write stops the script
+    # before the labels come off: nothing is lost when the filing fails.
+    issue_url="$(file_upgrade_issue "$REPO" "$pr_url" "$(jq -r '.title' <<<"$json")" "$body_file" decision)" ||
+      { rm -f "$body_file"; die "could not file the upgrade issue for $pr_url"; }
+    rm -f "$body_file"
+    [[ -n "$issue_url" ]] || die "could not file the upgrade issue for $pr_url"
+    # A failed comment must not fail the step: the issue exists, so a re-run files nothing more.
+    gh pr comment "$NUMBER" -R "$REPO" \
+      --body "Your reply is filed as $issue_url for an agent to implement the upgrade. This PR stays blocked until Renovate closes it." >/dev/null ||
+      warn "could not link $issue_url on PR #$NUMBER"
+    summary "Owner replied on #$NUMBER; filed upgrade issue $issue_url."
+  fi
+  gh issue edit "$NUMBER" -R "$REPO" --remove-label "$LABEL_WAITING,$LABEL_HUMAN" >/dev/null
+  exit 0
+fi
 
 if [[ "$stage" == "fix" ]]; then
   gh issue edit "$NUMBER" -R "$REPO" --remove-label "$LABEL_WAITING,$LABEL_HUMAN" >/dev/null
