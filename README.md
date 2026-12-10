@@ -87,7 +87,7 @@ One App, `soodoh-agent` (bot login `soodoh-agent[bot]`, kept in `vars.AGENT_BOT_
 | review publish step | pull_requests, issues, checks, actions: write; contents: read |
 | ci-failure | contents, issues, pull_requests, actions: write |
 | respond | issues, actions: write; pull_requests: read |
-| unblock | actions: write; issues, pull_requests: read |
+| unblock | actions, contents, issues, pull_requests: write |
 | pr-closed | issues: write; pull_requests: read |
 | retro | issues: write; contents, pull_requests, actions: read (current repo and `agent-workflows`). A separate issues and pull_requests write token, not given to the session, marks the reviewed run notes |
 | smoke | contents, issues: read |
