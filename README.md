@@ -39,7 +39,7 @@ Follow-up stages start with `gh workflow run agents.yml --ref main` using an Age
 
 ### Building blocks
 
-- [`.github/actions/agent-setup`](.github/actions/agent-setup/action.yml): mints a scoped Agent App token, looks up the bot's user ID, joins the tailnet, checks the proxy, writes the managed settings, sets the git identity, checks the repo out with the App token (so pushes trigger CI) and runs the setup command.
+- [`.github/actions/agent-setup`](.github/actions/agent-setup/action.yml): mints a scoped Agent App token, looks up the bot's user ID, joins the tailnet, checks the proxy, writes the managed settings, sets the git identity, checks the repo out with the App token (so pushes trigger CI) and runs the setup command. It also puts a `gh` wrapper ([`bin/gh`](bin/gh)) first on `PATH`: `gh` 2.106 prints a "use `gh event listen` to wait" hint after PR commands whenever it detects an agent, which buries the PR URL and tells the agent to wait, so the wrapper runs the real `gh` without the agent-detection variables. Remove it once `gh` has an opt-out ([cli/cli#15113](https://github.com/cli/cli/issues/15113)).
 - [`.github/actions/tools`](.github/actions/tools/action.yml): puts [`scripts/`](scripts) on `PATH` for gate jobs, which have no secrets.
 - [`scripts/gate.sh`](scripts/gate.sh): the deterministic guards. Every agent job runs behind a gate job.
 - [`prompts/unattended.md`](prompts/unattended.md): rules appended to every agent's system prompt with `--append-system-prompt-file`.

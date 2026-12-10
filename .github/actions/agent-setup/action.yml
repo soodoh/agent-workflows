@@ -278,6 +278,8 @@ runs:
           echo "AGENT_WORKFLOWS_DIR=$root"
         } >>"$GITHUB_ENV"
         echo "$root/scripts" >>"$GITHUB_PATH"
+        # A gh wrapper that hides gh's "gh event listen" hint; it goes ahead of the system gh.
+        echo "$root/bin" >>"$GITHUB_PATH"
         {
           echo "prompt-file=$root/prompts/unattended.md"
           echo "scripts-dir=$root/scripts"

@@ -17,7 +17,7 @@ case "${1-}" in
 esac
 
 echo "shellcheck"
-shellcheck scripts/*.sh scripts/lib/*.sh dev/*.sh
+shellcheck scripts/*.sh scripts/lib/*.sh dev/*.sh bin/gh
 [[ "$mode" == all ]] || exit 0
 
 ci=.github/workflows/ci.yml

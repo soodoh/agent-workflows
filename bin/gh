@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# gh wrapper for agent runs. Since 2.106, gh detects coding agents from their
+# environment variables and prints a "hint: ... use gh event listen" block to
+# stderr after PR commands. That block buries the PR URL, costs context on every
+# call and tells the agent to wait, which the unattended prompt forbids. gh has
+# no opt-out yet (https://github.com/cli/cli/issues/15113), so run the real gh
+# without the variables it detects. Remove this wrapper once an opt-out exists.
+set -euo pipefail
+
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
+# The real gh is the first one on PATH outside this directory.
+real=""
+IFS=: read -r -a dirs <<<"${PATH:-}"
+for dir in "${dirs[@]}"; do
+  [[ -n "$dir" && -d "$dir" ]] || continue
+  [[ "$(cd "$dir" && pwd -P)" != "$self" ]] || continue
+  if [[ -x "$dir/gh" && ! -d "$dir/gh" ]]; then
+    real="$dir/gh"
+    break
+  fi
+done
+if [[ -z "$real" ]]; then
+  echo "gh wrapper: no gh found on PATH outside $self" >&2
+  exit 127
+fi
+
+# The agent-detection variables of gh 2.106 (strings in the binary).
+exec env \
+  -u AI_AGENT \
+  -u AMP_CURRENT_THREAD_ID \
+  -u AUGMENT_AGENT \
+  -u CLAUDECODE \
+  -u CLAUDE_CODE \
+  -u CODEX_CI \
+  -u CODEX_SANDBOX \
+  -u CODEX_THREAD_ID \
+  -u COPILOT_CLI \
+  -u CURSOR_AGENT \
+  -u CURSOR_TRACE_ID \
+  -u GEMINI_CLI \
+  -u GOOSE_PROVIDER \
+  -u OPENCODE \
+  -u REPL_ID \
+  "$real" "$@"
