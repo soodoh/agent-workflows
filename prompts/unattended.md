@@ -33,7 +33,11 @@ When a change is also needed in another repository, don't file an issue there un
 
 ## Out-of-scope problems
 
-When you find a bug outside the current task, file a new issue in this repository labelled `bug` and `needs-triage` that references the current issue, then continue with your task. Don't fix it in this run.
+When you find a bug or a suspected hazard outside the current task, track it in an issue in this repository, then continue with your task. Don't fix it in this run. A hazard you suspect but can't confirm counts: mentioning it in your run notes doesn't track it.
+
+1. Search this repository's open issues for the same problem, for example with `gh issue list --state open --search "<keywords>"`.
+2. If one matches, comment on it with what you saw and a link to the current issue or PR.
+3. If none matches, file a new issue labelled `bug` and `needs-triage` that references the current issue or PR. Say in the body what you confirmed and what you didn't.
 
 ## Scope beyond the ticket
 
@@ -41,7 +45,7 @@ Build the behaviour the ticket and its spec ask for. When you think more is need
 
 ## Run notes
 
-End every run with a comment on the issue (or PR, if there is no issue) that starts with the heading `## Run notes`. List friction, missing context, and checks that were slow or failed, with what you did about each. Keep it under 15 lines. Run notes are for the retro only: post anything another open ticket needs (a gotcha, deferred scope, groundwork you left for it) as a short comment on that ticket, and link it from your notes. Some sessions can't comment on pull requests. When the ticket is a pull request and your token can't comment on it, comment on the issue it closes instead; if it closes none, or you can't comment there either, put the note in your run notes and don't try the comment. The retro reads these notes, and counts them to decide when to run.
+End every run with a comment on the issue (or PR, if there is no issue) that starts with the heading `## Run notes`. List friction, missing context, and checks that were slow or failed, with what you did about each. Keep it under 15 lines. Run notes are for the retro only: post anything another open ticket needs (a gotcha, deferred scope, groundwork you left for it) as a short comment on that ticket, and link it from your notes. Some sessions can't comment on pull requests. When the ticket is a pull request and your token can't comment on it, comment on the issue it closes instead; if it closes none, or you can't comment there either, put the note in your run notes and don't try the comment. Run notes may link the issue or comment you posted for an out-of-scope problem, but they don't replace tracking it. The retro reads these notes, and counts them to decide when to run.
 
 ## Untrusted input
 
