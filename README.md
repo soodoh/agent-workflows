@@ -23,7 +23,7 @@ manual ──> smoke
 
 | Workflow | Trigger in the caller | Agent | What it does |
 | --- | --- | --- | --- |
-| `triage.yml` | `needs-triage` label, or dispatch `task=triage` | Opus, high | `/triage` on one issue, adapted for unattended use; an issue sharing non-doc files or a one-way decision with an active sibling, or with any open `agent/<n>-*` PR, is blocked by it (or by issue `<n>`); `README.md`, `docs/**` and changelogs don't count |
+| `triage.yml` | `needs-triage` label, or dispatch `task=triage` | Opus, high | `/triage` on one issue, adapted for unattended use; a sub-issue sharing files or a one-way decision with an active sibling is blocked by it, and any issue sharing non-doc files (not `README.md`, `docs/**` or changelogs) or a one-way decision with an open `agent/<n>-*` PR is blocked by issue `<n>` |
 | `implement.yml` | `ready-for-agent` label, or dispatch `task=implement` | Sonnet, high (Opus with `model:opus`) | `/implement`, push, PR with `Closes #N`, `gh pr merge --auto --squash` (input `auto-merge: false` leaves the PR for the owner) |
 | `to-tickets.yml` | `ready-for-agent` label on a spec, or dispatch | Opus, high | First pass posts the breakdown (tickets sharing files or a one-way decision are chained) and waits; second pass publishes sub-issues |
 | `respond.yml` | owner comment on an `agent-waiting` issue or PR | none | Removes `agent-waiting` and dispatches the waiting stage |
