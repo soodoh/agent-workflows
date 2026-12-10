@@ -12,6 +12,9 @@ rules:
   dangerous-triggers:
     ignore:
       - agents.yml
+  # The caller passes every secret to the router, and the router to each stage;
+  # the stages declare the secrets they read.
   secrets-inherit:
     ignore:
       - agents.yml
+      - router.yml

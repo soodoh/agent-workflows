@@ -1,6 +1,6 @@
 # agent-workflows
 
-Reusable GitHub Actions workflows that run Claude Code agents on `soodoh/openfit`, `soodoh/openbudget` and `soodoh/openstudy`. Each consumer repo adds one file, [`templates/agents.yml`](templates/agents.yml), as `.github/workflows/agents.yml`. Everything else lives here.
+Reusable GitHub Actions workflows that run Claude Code agents on `soodoh/openfit`, `soodoh/openbudget` and `soodoh/openstudy`. Each consumer repo adds one file, [`templates/agents.yml`](templates/agents.yml), as `.github/workflows/agents.yml`. That file is a thin caller: it lists the events and calls [`router.yml`](.github/workflows/router.yml), which holds every route and calls the stage workflows. Everything else lives here, so a new route or task reaches every consumer without editing their callers.
 
 ## How it works
 
@@ -25,7 +25,7 @@ agent PR closed ──> pr-closed ──> issue closed (completed if merged, not
 manual ──> smoke
 ```
 
-| Workflow | Trigger in the caller | Agent | What it does |
+| Workflow | Route in `router.yml` | Agent | What it does |
 | --- | --- | --- | --- |
 | `triage.yml` | `needs-triage` label, or dispatch `task=triage` | Opus, high | `/triage` on one issue, adapted for unattended use; a sub-issue sharing files or a one-way decision with an active sibling is blocked by it, and any issue sharing non-doc files (not `README.md`, `docs/**` or changelogs) or a one-way decision with an open `agent/<n>-*` PR is blocked by issue `<n>` |
 | `implement.yml` | `ready-for-agent` label, or dispatch `task=implement` | Sonnet, high (Opus with `model:opus`) | `/implement`, rebase if `main` moved (after any rebase in the run, reading the steering-doc changes `main` gained and applying new rules to the whole diff before pushing), push, check the PR body and brief-copied sentences against the branch, PR with `Closes #N`, `gh pr merge --auto --squash` (input `auto-merge: false` leaves the PR for the owner). If agent setup fails, the `release` job comments on the issue (`@soodoh`, the run link, the daily sweep will retry) through [`scripts/report-setup-failure.sh`](scripts/report-setup-failure.sh), once per failure streak; the issue keeps `ready-for-agent` and the comment doesn't count as a no-PR miss |
@@ -39,6 +39,14 @@ manual ──> smoke
 | `pr-closed.yml` | `pull_request_target: closed` on a PR by the agent App | none | Removes `ready-for-human`, `agent-waiting` and `agent-working` from the closed PR (merged or not, even when its issue is already closed). Then closes the PR's issue (from `agent/<n>-…`): completed if merged; not planned, with a comment and the agent labels removed, if someone other than the App closed it unmerged. Otherwise the daily sweep would implement the issue again |
 | `smoke.yml` | dispatch `task=smoke` | Haiku | End-to-end setup check, results in the step summary |
 | `skills-sync.yml` (this repo only) | weekly schedule, or dispatch | none | Updates the vendored skills from upstream and opens or updates a PR on `skills-sync` for the owner |
+
+### Routing
+
+`agents.yml` in each repo calls `router.yml@main` with `secrets: inherit`, `auto-merge` (the one per-repo knob: `false` leaves every agent PR for the owner) and the union of the stages' permissions (`contents: read`, `issues: write`, `pull-requests: read`, `id-token: write`). The router sets `permissions: {}` and gives each job only what its stage needs, so effective permissions match each stage's own.
+
+The router decides which stage runs from the caller's `github` context, which a called workflow shares: the event name and payload, and the dispatch inputs as `github.event.inputs.task`, `.number` and `.reason` (inside the router, `inputs.*` means its own `workflow_call` inputs). The caller's dispatch inputs are plain strings, so a new task needs no caller change. `vars.*` resolve against the caller repo. The caller's `on:` also lists events no route uses yet (`pull_request_review`, `pull_request_review_comment`, and label removals and issue opens); those runs skip every job. GitHub requires `on:` in the repo itself, so a route on an event missing from it needs a template change, a sync to each consumer and a bootstrap rerun (the event policy below lists every event).
+
+Reusable-workflow limits this relies on: nesting is caller, router, stage (3 of the 10 levels allowed), and the tree calls 12 unique reusable workflows (the router and 11 stages) of the 20 allowed, leaving 8. `secrets: inherit` doesn't skip a level, so the router passes it again to each stage. No workflow-level `concurrency` is set in the caller or the router; the stages use job-level groups with explicit names.
 
 Follow-up stages start with `gh workflow run agents.yml --ref main` using an Agent App token. App-token events trigger workflows; `GITHUB_TOKEN` events don't, which is why the gate jobs use `GITHUB_TOKEN` for the `agent-working` claim (it must not start anything).
 
@@ -58,7 +66,7 @@ Reusable workflows call the composite actions as `soodoh/agent-workflows/.github
 1. Install the agent GitHub App (`soodoh-agent`) on the repo (and on this repo, for retro issues).
 2. Run the bootstrap script (below).
 3. Add the secrets to the `agents` environment.
-4. Copy [`templates/agents.yml`](templates/agents.yml) to `.github/workflows/agents.yml`. Check the CI workflow name under `on.workflow_run.workflows`.
+4. Copy [`templates/agents.yml`](templates/agents.yml) to `.github/workflows/agents.yml`. Check the CI workflow name under `on.workflow_run.workflows`, and set `auto-merge: false` if the owner should merge every agent PR. The routes live in `router.yml`, so the copy only changes when the template's events or inputs do.
 5. Add `.github/CODEOWNERS` with `.github/ @soodoh`, so changes to workflows need the owner's review. The review workflow's publish job also refuses to pass PRs that touch `.github/`, except Renovate PRs that only bump `uses:` refs (see "Merge gate").
 6. Run the bootstrap again with `--ruleset` once the App ID is known, so `agent-review` becomes a required check.
 7. Run `gh workflow run agents.yml -f task=smoke` and read the step summary.
@@ -80,9 +88,9 @@ All jobs that hold secrets declare `environment: {name: agents, deployment: fals
 | `AGENT_PROXY_API_KEY` | secret | `agents` environment | CLIProxyAPI key |
 | `TS_OAUTH_SECRET` | secret | `agents` environment, OAuth only | Tailscale OAuth client secret |
 
-The caller passes secrets with `secrets: inherit`; environment secrets resolve inside the called job because it declares the environment.
+The caller passes secrets to the router with `secrets: inherit`, and the router passes them on to each stage the same way; environment secrets resolve inside the called job because it declares the environment.
 
-Tailscale: the runner joins as an ephemeral node tagged `tag:gha-agent`, and the tailnet ACL lets that tag reach only the proxy. With `TS_AUDIENCE` set, the action authenticates with GitHub OIDC (`id-token: write`, granted by the caller template). Because the jobs run in the `agents` environment, the OIDC subject is `repo:soodoh@18269267/<repo>@<repo-id>:environment:agents` (the bootstrap turns on immutable subjects); the federated identity in Tailscale must accept that subject. Either credential needs the writable `auth_keys` scope and the `tag:gha-agent` tag.
+Tailscale: the runner joins as an ephemeral node tagged `tag:gha-agent`, and the tailnet ACL lets that tag reach only the proxy. With `TS_AUDIENCE` set, the action authenticates with GitHub OIDC (`id-token: write`, granted by the caller template and passed down by the router). Because the jobs run in the `agents` environment, the OIDC subject is `repo:soodoh@18269267/<repo>@<repo-id>:environment:agents` (the bootstrap turns on immutable subjects); the federated identity in Tailscale must accept that subject. Either credential needs the writable `auth_keys` scope and the `tag:gha-agent` tag.
 
 ### The Agent App
 
@@ -117,7 +125,7 @@ scripts/bootstrap-repo.sh soodoh/<repo> [--setup-command CMD] [--ruleset] [--dry
 
 The App ID, proxy URL and Tailscale client ID and audience default to the shared values; override them with `--agent-app-id`, `--proxy-url`, `--ts-client-id` and `--ts-audience`. One Tailscale federated identity, with subject `repo:soodoh@18269267/*:environment:agents` (GitHub's immutable subject format, which the bootstrap turns on), serves every repo, so a new repo needs no Tailscale change. Adding a repo is: install the App on it, run the bootstrap, set `AGENT_APP_PRIVATE_KEY` and `AGENT_PROXY_API_KEY` in its `agents` environment, add `agents.yml` and CODEOWNERS, then run the bootstrap again with `--ruleset`.
 
-It also creates (or updates) an Actions policy named "Agents workflow events" that allows `pull_request_target` for `agents.yml` only. GitHub blocks that event on public repos by default, and the review needs it; other workflows keep the default.
+It also creates (or updates) an Actions policy named "Agents workflow events" that allows `pull_request_target` for `agents.yml` only. GitHub blocks that event on public repos by default, and the review needs it; other workflows keep the default. The policy is an allow-list, so it names every event in the template's `on:`; rerun the bootstrap when that list changes.
 
 It is idempotent. It creates missing labels (`agent-working`, `agent-waiting`, `retro`, `model:opus`, plus the triage labels if absent) without touching existing ones; creates the `agents` environment if missing and makes sure a `main` branch policy exists (an existing environment keeps its settings); sets the variables you pass; turns on "Allow auto-merge"; and prints the secrets it expects without setting them. `--ruleset` updates the ruleset named `Default`: it adds `agent-review` to the required checks, pinned to the App (`integration_id` = `AGENT_APP_ID`) so nobody else can satisfy it, and a `pull_request` rule with 0 required approvals, code-owner review and dismissal of stale reviews if the ruleset has none. If it already has one, the bootstrap only turns on code-owner review and dismissal of stale reviews in it and keeps every other setting (approval count, merge methods and so on), so it never loosens a repo's review rules. It makes the required checks strict (`strict_required_status_checks_policy: true`, on a rule it creates and on an existing one), so a PR must be up to date with its base before it merges and checks that passed against an older base can't merge it; the unblock sweep keeps ready agent PRs up to date. It keeps `deletion`, `non_fast_forward`, the existing required checks (`CI gate`, `PR title`) and the existing bypass actors. Use `--dry-run` to see the diff first.
 
@@ -198,13 +206,13 @@ Sessions run without root, so they can't read the runner worker's memory, which 
 
 ## Agents on this repo
 
-This repo runs the same agents on itself through `.github/workflows/agents.yml`, a copy of the template whose implement and respond jobs both pass `auto-merge: false` and whose review job passes `renovate-uses-exemption: false`. Retro issues filed here from the consumer repos get triaged, implemented and reviewed like anywhere else, but the owner merges or closes every PR:
+This repo runs the same agents on itself through `.github/workflows/agents.yml`, the thin template with `auto-merge: false` and `renovate-uses-exemption: false`. Retro issues filed here from the consumer repos get triaged, implemented and reviewed like anywhere else, but the owner merges or closes every PR:
 
 - `.github/CODEOWNERS` assigns everything to `@soodoh`, and the `Default` ruleset requires a code-owner approval and the `lint` check, so the Agent App can't merge. The owner merges with an approval or as an admin bypass.
 - Closing an agent PR unmerged closes its issue as not planned (`pr-closed`); merging closes it as completed. Either way `pr-closed` clears the PR's escalation labels (`ready-for-human`, `agent-waiting`, `agent-working`).
 - `AGENTS.md` and `docs/agents/` give the agents the repo's rules. The skills (`/triage`, `/implement`, `/code-review` and the rest) come from `.agents/skills` like everywhere else; `.claude/skills` is a symlink to it as well, so local sessions get them too. `AGENT_SETUP_COMMAND` is `none`; agents verify with `dev/lint.sh`.
 - `skills-sync.yml` (this repo only) updates the skills weekly and opens or updates one PR on `skills-sync` with the Agent App token (contents and pull requests write), so CI runs on it. It runs in two jobs: `update` runs the skills CLI with no token, secrets or environment and uploads `.agents/skills` and `skills-lock.json` as an artifact; `publish`, in the `agents` environment, copies in only those two paths, mints the token and pushes with repo hooks off. The branch is outside `agent/*`, so the review agent still reviews the PR but no fix agent is sent to it (review, CI-failure or conflict) and `pr-closed` ignores it; the owner handles it. It never merges or pushes to `main`, and it doesn't reopen an update the owner closed unmerged, or push its branch again, even after the branch is deleted: when no sync PR is open, it compares the tree hashes of `.agents/skills` and `skills-lock.json` with the head of each closed, unmerged sync PR the App opened from this repo before it pushes (a fork PR from a branch with the same name is ignored, open or closed). The next upstream change opens a new PR. When it pushes a new update to an open PR, it rewrites that PR's body to match. The `skills drift` CI job fails when `.agents/skills` doesn't match `skills-lock.json`.
-- Keep `agents.yml` in step with `templates/agents.yml` when the template changes.
+- Keep `agents.yml` in step with `templates/agents.yml` when the template changes; route changes in `router.yml` need no copy.
 
 ## Renovate
 
