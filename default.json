@@ -1,0 +1,40 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Shared Renovate preset for openfit, openbudget, openstudy and agent-workflows. Consumers extend github>soodoh/agent-workflows.",
+  "extends": [
+    "config:recommended",
+    "group:allNonMajor",
+    "security:minimumReleaseAgeNpm"
+  ],
+  "automerge": true,
+  "packageRules": [
+    {
+      "description": "Bump the range instead of widening it.",
+      "matchDepTypes": ["dependencies", "devDependencies"],
+      "rangeStrategy": "bump"
+    },
+    {
+      "description": "Wait 3 days after release before proposing a GitHub Action update.",
+      "matchManagers": ["github-actions"],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "Update types without a release timestamp would be held forever by the rule above; this is the same exemption security:minimumReleaseAgeNpm makes.",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": [
+        "pin",
+        "lockFileMaintenance",
+        "replacement",
+        "bump",
+        "lockfileUpdate",
+        "rollback"
+      ],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "The consumers call soodoh/agent-workflows at @main on purpose.",
+      "matchPackageNames": ["soodoh/agent-workflows"],
+      "enabled": false
+    }
+  ]
+}

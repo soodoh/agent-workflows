@@ -1,16 +1,12 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "extends": ["github>soodoh/agent-workflows", "helpers:pinGitHubActionDigests"],
   "packageRules": [
     {
       "description": "Group third-party action bumps; they are pinned by SHA with a version comment.",
       "matchManagers": ["github-actions"],
-      "groupName": "GitHub Actions"
-    },
-    {
-      "description": "This repo's own actions and workflows track main on purpose.",
-      "matchPackageNames": ["soodoh/agent-workflows"],
-      "enabled": false
+      "groupName": "GitHub Actions",
+      "groupSlug": "github-actions"
     }
   ],
   "customManagers": [
