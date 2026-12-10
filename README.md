@@ -73,7 +73,7 @@ Reusable workflows call the composite actions as `soodoh/agent-workflows/.github
 
 ### Variables, secrets and environment
 
-All jobs that hold secrets declare `environment: {name: agents, deployment: false}`. The environment's deployment-branch policy allows only `main`, so a workflow edited on a branch can't read the secrets. That is why review runs on `pull_request_target` (its ref is the base branch), follow-ups use `workflow_dispatch` on `main`, and CI failures arrive through `workflow_run`.
+All jobs that hold secrets declare `environment: {name: agents, deployment: false}`. The environment's deployment-branch policy allows only `main`, so a workflow edited on a branch can't read the secrets. That is why review runs on `pull_request_target`, follow-ups use `workflow_dispatch` on `main`, and CI failures arrive through `workflow_run`. A `pull_request_target` run's `GITHUB_REF` is the default branch whatever the PR's base (since 2025-12-08, per the [GitHub changelog](https://github.blog/changelog/2025-11-07-actions-pull_request_target-and-environment-branch-protections-changes/) and the [events reference](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target)), so the main-only environment accepts review's jobs for PRs into any base.
 
 | Name | Kind | Where | Value |
 | --- | --- | --- | --- |
