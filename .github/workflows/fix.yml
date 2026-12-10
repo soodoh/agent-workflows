@@ -122,9 +122,10 @@ jobs:
       # A review or CI fix waits in the queue above, and another fix may have
       # pushed by the time it starts. The gate's head_sha is the head when this
       # run started: for review, a push during the review session cancels it, so
-      # a dispatched fix saw the head the review covered; for CI, ci-failure.sh
-      # only dispatches while the PR head is still the failed run's. A newer head
-      # already has its own review and CI run, so skip the session.
+      # a dispatched fix almost always saw the head the review covered (a push in
+      # the seconds before dispatch just runs the fix, as before); for CI,
+      # ci-failure.sh only dispatches while the PR head is still the failed run's.
+      # A newer head already has its own review and CI run, so skip the session.
       - name: Check the head hasn't moved
         id: head
         if: (inputs.reason == 'review' || inputs.reason == 'ci') && steps.setup.outputs.pr-open != 'false'
