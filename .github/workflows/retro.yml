@@ -50,6 +50,9 @@ concurrency:
 
 jobs:
   retro:
+    # Set the caller repo's AGENT_RETRO_PAUSED variable to true to pause retros
+    # there (scheduled, run-notes and dispatched alike); unset it to resume.
+    if: vars.AGENT_RETRO_PAUSED != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment:
