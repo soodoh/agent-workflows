@@ -1,0 +1,1 @@
+match: pr merge 7 -R soodoh/example --auto --squash

@@ -1,1 +1,1 @@
-match: pr edit 7 -R soodoh/example --add-label ready-for-human
+match: pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting

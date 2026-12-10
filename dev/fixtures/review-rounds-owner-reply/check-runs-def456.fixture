@@ -1,0 +1,6 @@
+match: api repos/soodoh/example/commits/def456/check-runs?check_name=agent-review&filter=all&per_page=100 --jq *
+---
+{"total_count": 2, "check_runs": [
+  {"app": {"slug": "soodoh-agent"}, "conclusion": "failure", "output": {"title": "Changes requested by agent review"}, "completed_at": "2026-12-01T04:00:00Z"},
+  {"app": {"slug": "soodoh-agent"}, "conclusion": "failure", "output": {"title": "Needs a human decision"}, "completed_at": "2026-12-01T05:00:00Z"}
+]}

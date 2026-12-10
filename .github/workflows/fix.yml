@@ -173,7 +173,7 @@ jobs:
       # on the head commit, and no push triggers a new review. A push does. A
       # session that asked the owner again (agent-waiting) waits for the reply.
       - name: Re-review if the owner's reply pushed nothing
-        if: always() && steps.setup.outcome == 'success' && inputs.reason == 'owner'
+        if: always() && steps.setup.outcome == 'success' && steps.setup.outputs.pr-open != 'false' && inputs.reason == 'owner'
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
           REPO: ${{ github.repository }}
