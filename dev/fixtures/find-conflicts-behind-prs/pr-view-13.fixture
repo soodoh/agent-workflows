@@ -1,0 +1,3 @@
+match: pr view 13 -R soodoh/example --json mergeable,mergeStateStatus,headRefOid,baseRefName,isDraft,labels,autoMergeRequest,statusCheckRollup
+---
+{"mergeable": "MERGEABLE", "mergeStateStatus": "BEHIND", "headRefOid": "abc13", "baseRefName": "main", "isDraft": false, "labels": [{"name":"agent-waiting"}], "autoMergeRequest": {"enabledAt":"2026-12-01T09:00:00Z","mergeMethod":"SQUASH"}, "statusCheckRollup": [{"__typename":"CheckRun","name":"ci","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-12-01T10:00:00Z"},{"__typename":"CheckRun","name":"agent-review","workflowName":"","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-12-01T10:05:00Z"}]}

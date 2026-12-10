@@ -28,7 +28,8 @@
 #   publish: REPO, HEAD_SHA, FROM (the first parent compare printed),
 #            GH_TOKEN (Agent App token: checks write)
 # Prints carry=true|false and reason=<text>; compare also prints from=<SHA>
-# when carry=true.
+# when carry=true. Stdout holds only these key=value lines: the check run's
+# response is discarded.
 set -Eeuo pipefail
 shopt -s inherit_errexit
 # shellcheck source=lib/common.sh
@@ -103,7 +104,7 @@ publish() {
       output: {title: ("Carried over from " + $from[0:12]),
                summary: ("This commit only merges the base branch into " + $from +
                  ", which passed agent review, and the PR'"'"'s own diff is unchanged, so the review was not run again.")}}' |
-    gh api -X POST "repos/$REPO/check-runs" --input - --jq '.html_url'
+    gh api -X POST "repos/$REPO/check-runs" --input - >/dev/null
 
   out carry true
   out reason "agent-review carried over from $FROM"

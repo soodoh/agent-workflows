@@ -1,0 +1,3 @@
+match: pr list -R soodoh/example --state open --author app/soodoh-agent --limit 100 --json number,headRefName --jq *
+---
+[{"number": 11, "headRefName": "agent/11-x"}]

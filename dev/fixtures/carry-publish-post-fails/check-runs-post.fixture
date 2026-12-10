@@ -1,0 +1,5 @@
+match: api -X POST repos/soodoh/example/check-runs --input -*
+exit: 1
+stderr: gh: Resource not accessible by integration (HTTP 403)
+---
+{"message":"Resource not accessible by integration"}
