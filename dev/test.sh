@@ -115,6 +115,17 @@ expect_no_call() {
   if has_line "$CASE_DIR/gh.log" "$1"; then fail "unexpected gh call: $1"; fi
 }
 
+# expect_call_count N PATTERN: exactly N gh calls match PATTERN.
+expect_call_count() {
+  local want="$1" line pattern n=0
+  pattern="$(glob "$2")"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    # shellcheck disable=SC2053 # the right side is a glob on purpose
+    [[ "$line" == $pattern ]] && n=$((n + 1))
+  done <"$CASE_DIR/gh.log"
+  [[ "$n" == "$want" ]] || fail "$n gh calls match, expected $want: $2"
+}
+
 run_case() {
   local name="$1"
   CASE_DIR="$(mktemp -d)"
@@ -404,6 +415,135 @@ t_review_body_file_is_posted_as_a_comment() {
   expect_status 0
   expect_call 'pr comment 7 -R soodoh/example --body-file * <<< ## Agent review: Approved by agent review\n\nReviewed commit abc123.\n\n1. src/a.sh: unquoted variable\n2. src/b.sh: missing check'
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
+}
+
+
+## review follow-ups (scripts/lib/follow-ups.sh), through review-result.sh
+
+# write_review_files: write the review comment body and set follow_up_env, the
+# variables that point the script at it and at $CASE_DIR/follow-ups.json (which
+# the case writes itself).
+write_review_files() {
+  printf '## Findings\n\nSomething is wrong.\n' >"$CASE_DIR/body.md"
+  follow_up_env=("BODY_FILE=$CASE_DIR/body.md" "FOLLOW_UPS_FILE=$CASE_DIR/follow-ups.json")
+}
+
+# A human verdict is terminal: a new follow-up is filed as a needs-triage issue
+# and one that matches an open issue (trimmed, any case) is only linked.
+t_review_follow_ups_filed_on_human() {
+  write_review_files
+  cat >"$CASE_DIR/follow-ups.json" <<'EOF'
+[{"title": "Parser drops the last token", "body": "Steps to reproduce."},
+ {"title": "existing bug in the parser", "body": "Already tracked."}]
+EOF
+  fixtures review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human "${follow_up_env[@]}"
+  expect_status 0
+  expect_call_count 1 'issue create *'
+  expect_call 'issue create -R soodoh/example --label needs-triage --title Parser drops the last token --body-file * <<< Found by the agent review of #7 at commit abc123: https://github.com/soodoh/example/pull/7#issuecomment-1\n\nSteps to reproduce.'
+  expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *### Follow-ups*- Filed: https://github.com/soodoh/example/issues/21*- Already open: https://github.com/soodoh/example/issues/5*'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+}
+
+t_review_follow_ups_filed_on_pass() {
+  write_review_files
+  printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-no-protected-path review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=pass "${follow_up_env[@]}"
+  expect_status 0
+  expect_call_count 1 'issue create *--title Deferred cleanup --body-file *'
+  expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *- Filed: https://github.com/soodoh/example/issues/21*'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
+}
+
+# A changes round that dispatches fix files nothing and leaves no links.
+t_review_follow_ups_held_on_a_fix_round() {
+  write_review_files
+  printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-dispatch-fix review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml "${follow_up_env[@]}"
+  expect_status 0
+  expect_no_call 'issue list *'
+  expect_no_call 'issue create *'
+  expect_no_call 'api -X PATCH *'
+  expect_stderr '::notice::not filing review follow-ups on a changes round that dispatches fix*'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
+}
+
+# Once the review has failed MAX_ROUNDS times, changes escalates, so it files.
+t_review_follow_ups_filed_when_changes_escalates() {
+  write_review_files
+  printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-two-failed-rounds review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes "${follow_up_env[@]}"
+  expect_status 0
+  expect_call_count 1 'issue create *'
+  expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *- Filed: *'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call 'workflow run *'
+}
+
+# Renovate reviews read untrusted release notes, so they never file.
+t_review_follow_ups_ignored_on_renovate() {
+  write_review_files
+  printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=pass PROTECTED_PATHS= "${follow_up_env[@]}"
+  expect_status 0
+  expect_no_call 'issue list *'
+  expect_no_call 'issue create *'
+  expect_no_call 'api -X PATCH *'
+  expect_stderr '::notice::ignoring review follow-ups on a renovate PR*'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
+}
+
+# At most 5 issues per review; each one left over is named in a warning, and
+# a title repeated in the same review (here with a backslash) is filed and
+# listed once.
+t_review_follow_ups_cap_and_in_review_duplicates() {
+  write_review_files
+  cat >"$CASE_DIR/follow-ups.json" <<'EOF'
+[{"title": "One", "body": "b"}, {"title": "Fix C:\\temp path", "body": "b"},
+ {"title": "fix c:\\temp PATH ", "body": "b"}, {"title": "Three", "body": "b"},
+ {"title": "Four", "body": "b"}, {"title": "Five", "body": "b"},
+ {"title": "Six", "body": "b"}, {"title": "Seven", "body": "b"}]
+EOF
+  fixtures review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human "${follow_up_env[@]}"
+  expect_status 0
+  expect_call_count 5 'issue create *'
+  expect_call_count 1 'issue create *--title Fix C:\temp path --body-file *'
+  expect_stderr '::warning::not filed (cap of 5 reached; left in the review comment): Six'
+  expect_stderr '::warning::not filed (cap of 5 reached; left in the review comment): Seven'
+  expect_call_count 1 'api -X PATCH *'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
+}
+
+# A title that matches an open issue is linked and doesn't count toward the cap.
+t_review_follow_ups_open_match_creates_nothing() {
+  write_review_files
+  printf '[{"title": "Existing bug in the parser", "body": "b"}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human "${follow_up_env[@]}"
+  expect_status 0
+  expect_no_call 'issue create *'
+  expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *- Already open: https://github.com/soodoh/example/issues/5*'
+}
+
+# A gh failure while filing only warns: the check run is still created.
+t_review_follow_ups_failure_does_not_stop_the_check_run() {
+  write_review_files
+  printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-follow-ups-create-fails review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human "${follow_up_env[@]}"
+  expect_status 0
+  expect_call_count 1 'issue create *'
+  expect_stderr '::warning::could not file follow-up 1; it stays in the review comment'
+  expect_no_call 'api -X PATCH *'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
 }
 
 ## scripts/pr-closed.sh
