@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Regression tests for the guard scripts, run offline against dev/stub-gh, and
-# the check of the repo's own prompt text (dev/check-prompt-paths.sh, which
+# Regression tests for the guard scripts, run offline against dev/stub-gh, for
+# the bin/gh wrapper, run against stub gh binaries on a PATH each case builds,
+# and the check of the repo's own prompt text (dev/check-prompt-paths.sh, which
 # installs a pinned yq into the cache on first use, via dev/yq-path.sh).
 #
 # Each case is a function named t_<name>. It runs in a subshell with a fresh
 # temp dir ($CASE_DIR) and gh log. A passing case prints `ok` and its name; a
 # failing one prints `FAIL` and its name, then its failures and the script's
-# stderr. The
-# suite exits non-zero if any case fails. Pass case names to run only those.
+# stderr. The suite exits non-zero if any case fails. Pass case names to run
+# only those, with or without the t_ prefix (`dev/test.sh foo` and
+# `dev/test.sh t_foo` both run t_foo); an unknown name runs no case and exits 1.
 #
 # To add a case: put the fixtures for the gh calls it makes in a directory per
 # scenario under dev/fixtures/ (see dev/stub-gh for the format; cases share
@@ -321,6 +323,177 @@ t_stub_reports_repeated_header_lines() {
 t_has_line_checks_a_last_line_without_newline() {
   printf 'first\nlast' >"$CASE_DIR/file"
   has_line "$CASE_DIR/file" 'last' || fail "last line without a newline was skipped"
+}
+
+## bin/gh, against stub gh binaries (#180)
+
+# These cases can't use `run`: its PATH holds the runner's own gh. Each builds
+# a PATH from case dirs only: wrapper copies (cp, so readlink -f tells them
+# apart), $CASE_DIR/real with the stub gh, and $CASE_DIR/tools with only the
+# tools the wrapper and the stub need.
+
+# wrapper_setup: make $CASE_DIR/tools and a stub gh in $CASE_DIR/real. The stub
+# writes its arguments (one `[arg]` per line), stdin and `env` output to
+# args.D, stdin.D and env.D in $CASE_DIR/out, where D is GH_STUB_DEPTH
+# (default 0), and exits with GH_STUB_EXIT (default 0). With GH_STUB_NEST set,
+# at depth 0 it runs `gh inner` as a child process at depth 1 and writes that
+# call's status to $CASE_DIR/out/inner-status.
+wrapper_setup() {
+  local tool
+  mkdir -p "$CASE_DIR/tools" "$CASE_DIR/real" "$CASE_DIR/out"
+  for tool in bash cat env readlink; do
+    ln -s "$(command -v "$tool")" "$CASE_DIR/tools/$tool"
+  done
+  cat >"$CASE_DIR/real/gh" <<'STUB'
+#!/usr/bin/env bash
+out="${GH_STUB_OUT:?}" depth="${GH_STUB_DEPTH:-0}"
+printf '[%s]\n' "$@" >"$out/args.$depth"
+cat >"$out/stdin.$depth"
+env >"$out/env.$depth"
+if [[ -n "${GH_STUB_NEST-}" && "$depth" == 0 ]]; then
+  GH_STUB_DEPTH=1 gh inner </dev/null
+  echo "$?" >"$out/inner-status"
+fi
+exit "${GH_STUB_EXIT:-0}"
+STUB
+  chmod +x "$CASE_DIR/real/gh"
+}
+
+# wrapper_copy DIR: a copy of bin/gh in $CASE_DIR/DIR.
+wrapper_copy() {
+  mkdir -p "$CASE_DIR/$1"
+  cp "$ROOT/bin/gh" "$CASE_DIR/$1/gh"
+}
+
+# run_wrapper DIRS WRAPPER [NAME=VALUE...] -- [ARG...]: run WRAPPER (a path
+# under $CASE_DIR) with PATH set to DIRS (colon-separated dirs under $CASE_DIR)
+# then tools, with only these variables plus HOME and GH_STUB_OUT, and a 10s
+# timeout. Stdin is the caller's. Sets $status, and writes $CASE_DIR/stdout and
+# $CASE_DIR/stderr.
+run_wrapper() {
+  local dirs="$1" wrapper="$2" path="" dir vars=()
+  shift 2
+  while (($#)) && [[ "$1" != -- ]]; do
+    vars+=("$1")
+    shift
+  done
+  shift
+  while IFS= read -r -d : dir; do path+="$CASE_DIR/$dir:"; done <<<"$dirs:"
+  "${timeout[0]}" 10 env -i PATH="${path}$CASE_DIR/tools" HOME="$CASE_DIR" GH_STUB_OUT="$CASE_DIR/out" \
+    ${vars[@]+"${vars[@]}"} "$CASE_DIR/$wrapper" "$@" >"$CASE_DIR/stdout" 2>"$CASE_DIR/stderr"
+  status=$?
+}
+
+# The variables bin/gh always unsets. Keep this list equal to its unset_args:
+# t_gh_wrapper_unsets_agent_variables fails when they differ.
+gh_wrapper_vars=(
+  ANTIGRAVITY_AGENT AI_AGENT AUGMENT_AGENT CLAUDECODE CLAUDE_CODE CLAUDE_CODE_IS_COWORK
+  CODEX_CI CODEX_SANDBOX CODEX_THREAD_ID COPILOT_CLI CURSOR_AGENT CURSOR_EXTENSION_HOST_ROLE
+  CURSOR_TRACE_ID GEMINI_CLI GOOSE_PROVIDER OPENCODE REPL_ID
+)
+
+# Two copies on PATH would exec each other forever without the PID guard. The
+# 10s timeout would end such a loop with 124, not 126.
+t_gh_wrapper_refuses_two_copies_on_path() {
+  wrapper_setup
+  wrapper_copy w1
+  wrapper_copy w2
+  run_wrapper w1:w2:real w1/gh -- pr list </dev/null
+  expect_status 126
+  expect_stderr 'gh wrapper: recursion (another gh wrapper on PATH)'
+  [[ ! -e "$CASE_DIR/out/args.0" ]] || fail "the stub gh was reached"
+}
+
+# A copy run by path that reaches another copy on PATH is refused too, though
+# that chain would end at the real gh (noted in the #179 review). This pins
+# today's behaviour: change it here if bin/gh starts allowing the hop.
+t_gh_wrapper_refuses_a_copy_reached_through_another_copy() {
+  wrapper_setup
+  wrapper_copy w1
+  wrapper_copy checkout
+  run_wrapper w1:real checkout/gh -- pr list </dev/null
+  expect_status 126
+  expect_stderr 'gh wrapper: recursion (another gh wrapper on PATH)'
+  [[ ! -e "$CASE_DIR/out/args.0" ]] || fail "the stub gh was reached"
+}
+
+t_gh_wrapper_passes_args_stdin_and_status_through() {
+  wrapper_setup
+  wrapper_copy w1
+  run_wrapper w1:real w1/gh GH_STUB_EXIT=3 -- pr create --title "two  words" "" <<<'some input'
+  expect_status 3
+  [[ "$(cat "$CASE_DIR/out/args.0")" == $'[pr]\n[create]\n[--title]\n[two  words]\n[]' ]] ||
+    fail "the stub gh got arguments: $(cat "$CASE_DIR/out/args.0")"
+  [[ "$(cat "$CASE_DIR/out/stdin.0")" == 'some input' ]] ||
+    fail "the stub gh got stdin: $(cat "$CASE_DIR/out/stdin.0")"
+}
+
+t_gh_wrapper_unsets_agent_variables() {
+  local listed name vars=()
+  listed="$(sed -n 's/^  -u \([A-Z_]*\)$/\1/p' "$ROOT/bin/gh" | tr '\n' ' ')"
+  [[ "$listed" == "${gh_wrapper_vars[*]} " ]] ||
+    fail "bin/gh unsets $listed; the test expects ${gh_wrapper_vars[*]}"
+  for name in "${gh_wrapper_vars[@]}"; do vars+=("$name=1"); done
+  wrapper_setup
+  wrapper_copy w1
+  run_wrapper w1:real w1/gh "${vars[@]}" AGENT=amp TERM_PROGRAM=kiro KEEP_ME=1 -- pr view 1 </dev/null
+  expect_status 0
+  for name in "${gh_wrapper_vars[@]}" AGENT TERM_PROGRAM; do
+    if has_line "$CASE_DIR/out/env.0" "$name=*"; then fail "$name reached the stub gh"; fi
+  done
+  has_line "$CASE_DIR/out/env.0" 'KEEP_ME=1' || fail "KEEP_ME didn't reach the stub gh"
+}
+
+# gh matches AGENT and TERM_PROGRAM by value, so other values pass through.
+t_gh_wrapper_keeps_other_agent_and_term_program_values() {
+  wrapper_setup
+  wrapper_copy w1
+  run_wrapper w1:real w1/gh AGENT=other TERM_PROGRAM=vscode -- pr view 1 </dev/null
+  expect_status 0
+  has_line "$CASE_DIR/out/env.0" 'AGENT=other' || fail "AGENT=other didn't reach the stub gh"
+  has_line "$CASE_DIR/out/env.0" 'TERM_PROGRAM=vscode' || fail "TERM_PROGRAM=vscode didn't reach the stub gh"
+}
+
+# A gh that the real gh starts as a child process has a new PID, so the guard
+# lets it through.
+t_gh_wrapper_allows_a_nested_child_call() {
+  wrapper_setup
+  wrapper_copy w1
+  run_wrapper w1:real w1/gh GH_STUB_NEST=1 -- pr list </dev/null
+  expect_status 0
+  [[ "$(cat "$CASE_DIR/out/args.1" 2>/dev/null)" == '[inner]' ]] ||
+    fail "the nested gh call didn't reach the stub gh"
+  [[ "$(cat "$CASE_DIR/out/inner-status" 2>/dev/null)" == 0 ]] ||
+    fail "the nested gh call exited $(cat "$CASE_DIR/out/inner-status" 2>/dev/null)"
+}
+
+# A symlink to the wrapper in another PATH dir resolves to the wrapper's own
+# file, so it is skipped, whichever of the two entries runs.
+t_gh_wrapper_skips_a_symlink_to_itself() {
+  local entry
+  wrapper_setup
+  wrapper_copy w1
+  mkdir -p "$CASE_DIR/link"
+  ln -s "$CASE_DIR/w1/gh" "$CASE_DIR/link/gh"
+  for entry in w1/gh link/gh; do
+    rm -f "$CASE_DIR/out/args.0"
+    run_wrapper link:w1:real "$entry" -- pr list </dev/null
+    [[ "$status" == 0 ]] || fail "run as $entry: exit status $status, expected 0"
+    [[ -e "$CASE_DIR/out/args.0" ]] || fail "run as $entry: the stub gh wasn't reached"
+  done
+}
+
+# The message names the directory of the resolved wrapper file.
+t_gh_wrapper_fails_when_no_other_gh_is_on_path() {
+  local dir
+  wrapper_setup
+  wrapper_copy w1
+  mkdir -p "$CASE_DIR/link"
+  ln -s "$CASE_DIR/w1/gh" "$CASE_DIR/link/gh"
+  dir="$(cd -P "$CASE_DIR/w1" && pwd)"
+  run_wrapper link:w1 link/gh -- pr list </dev/null
+  expect_status 127
+  expect_stderr "gh wrapper: no gh found on PATH outside $dir"
 }
 
 ## scripts/review-result.sh
@@ -2084,8 +2257,21 @@ t_find_conflicts_skips_a_non_issue_agent_branch() {
   expect_no_call 'workflow run *'
 }
 
+# Case names on the command line may carry the t_ prefix or not. Check them all
+# before running any, so a typo fails at once instead of as a case failure.
 if (($#)); then
-  cases=("$@")
+  cases=()
+  unknown=0
+  for name in "$@"; do
+    name="${name#t_}"
+    if declare -F "t_$name" >/dev/null; then
+      cases+=("$name")
+    else
+      echo "dev/test.sh: no case t_$name" >&2
+      unknown=1
+    fi
+  done
+  ((unknown == 0)) || exit 1
 else
   cases=()
   while read -r name; do cases+=("$name"); done < <(declare -F | sed -n "s/^declare -f t_//p")
