@@ -6,22 +6,28 @@
 # no opt-out yet (https://github.com/cli/cli/issues/15113), so run the real gh
 # without the variables it detects. Remove this wrapper once an opt-out exists.
 set -euo pipefail
-# A set CDPATH makes `cd` print the directory it enters, which breaks the
-# comparisons below.
-unset CDPATH
 
-self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# Two separate copies of this wrapper on PATH would otherwise exec each other
+# forever: each skips only its own file and picks the other. The wrapper marks
+# its exec with its own PID. exec keeps the PID, so a wrapper that finds its own
+# PID in the marker has been reached through another wrapper. A gh that the real
+# gh starts as a child process has a new PID and runs normally.
+if [[ "${AGENT_GH_WRAPPED-}" == "$$" ]]; then
+  echo "gh wrapper: recursion (another gh wrapper on PATH)" >&2
+  exit 126
+fi
+
 self_file="$(readlink -f -- "${BASH_SOURCE[0]}")"
 
-# The real gh is the first one on PATH that is not this wrapper. Skip this
-# directory and anything that resolves to this file (a symlink in another PATH
-# directory would otherwise make the wrapper exec itself forever). Empty PATH
-# entries mean the current directory and are skipped on purpose.
+# The real gh is the first one on PATH that is not this wrapper. Skip anything
+# that resolves to this file: this wrapper's own entry, and a symlink to it in
+# another PATH directory, which would otherwise make the wrapper exec itself
+# forever. Empty PATH entries mean the current directory and are skipped on
+# purpose.
 real=""
 IFS=: read -r -a dirs <<<"${PATH:-}"
 for dir in "${dirs[@]}"; do
   [[ -n "$dir" && -d "$dir" ]] || continue
-  [[ "$(cd "$dir" && pwd -P)" != "$self" ]] || continue
   if [[ -x "$dir/gh" && ! -d "$dir/gh" ]]; then
     [[ "$(readlink -f -- "$dir/gh")" != "$self_file" ]] || continue
     real="$dir/gh"
@@ -29,13 +35,14 @@ for dir in "${dirs[@]}"; do
   fi
 done
 if [[ -z "$real" ]]; then
-  echo "gh wrapper: no gh found on PATH outside $self" >&2
+  echo "gh wrapper: no gh found on PATH outside ${self_file%/*}" >&2
   exit 127
 fi
 
 # The variables gh detects an agent from, as listed in cli/cli
 # internal/agents/detect.go@v2.106.0. Diff this list against that file after a
-# gh upgrade. Variables that gh only checks for presence are always unset.
+# gh upgrade. Agent-specific variables are always unset, whether gh checks them
+# for presence or by value.
 unset_args=(
   -u ANTIGRAVITY_AGENT
   -u AI_AGENT
@@ -62,4 +69,6 @@ unset_args=(
 # Not covered: gh also detects "pi" when PATH contains /.pi/agent. Removing it
 # would change PATH for the command, so the wrapper leaves it alone.
 
-exec env "${unset_args[@]}" "$real" "$@"
+# The assignment goes after the -u options: GNU env stops reading options at the
+# first NAME=VALUE.
+exec env "${unset_args[@]}" AGENT_GH_WRAPPED="$$" "$real" "$@"
