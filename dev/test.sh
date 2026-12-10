@@ -115,6 +115,17 @@ expect_no_call() {
   if has_line "$CASE_DIR/gh.log" "$1"; then fail "unexpected gh call: $1"; fi
 }
 
+# expect_call_count N PATTERN: exactly N gh calls match PATTERN.
+expect_call_count() {
+  local want="$1" line pattern n=0
+  pattern="$(glob "$2")"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    # shellcheck disable=SC2053 # the right side is a glob on purpose
+    [[ "$line" == $pattern ]] && n=$((n + 1))
+  done <"$CASE_DIR/gh.log"
+  [[ "$n" == "$want" ]] || fail "$n gh calls match, expected $want: $2"
+}
+
 run_case() {
   local name="$1"
   CASE_DIR="$(mktemp -d)"
@@ -364,6 +375,177 @@ t_escalate_continues_when_disable_auto_fails() {
     fail "failed --disable-auto not reported in the step summary"
 }
 
+## review rounds and BODY_FILE (scripts/review-result.sh, review_failures in scripts/lib/common.sh)
+
+# The PR has two commits with three failed or cancelled agent-review runs, but
+# only one is a failure from the review App: another app's failure and the App's
+# own `cancelled` run don't count. So this is round 2 of 2, and fix is dispatched.
+t_review_changes_below_max_rounds_dispatches_fix() {
+  fixtures review-rounds-below-max review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*"title": "Changes requested by agent review"*'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
+  has_line "$CASE_DIR/summary" 'Dispatched fix (round 2 of 2).' || fail "round not reported in the step summary"
+  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 1.' ||
+    fail "earlier rounds not reported in the step summary"
+  expect_no_call 'pr edit *'
+  expect_no_call 'issue edit *'
+  expect_no_call 'pr comment *'
+}
+
+# Two failures from the review App (a `success` run and another app's failure
+# don't count) reach MAX_ROUNDS, so the PR goes to the owner instead of another fix.
+t_review_changes_at_max_rounds_escalates() {
+  fixtures review-rounds-at-max review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes MAX_ROUNDS=2 AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*"title": "Changes requested by agent review"*'
+  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 2.' ||
+    fail "earlier rounds not reported in the step summary"
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review still requests changes after 2 fix rounds: Looks good'
+  expect_no_call 'workflow run *'
+}
+
+t_review_body_file_is_posted_as_a_comment() {
+  fixtures review-no-protected-path review-body-file review-result
+  printf '1. src/a.sh: unquoted variable\n2. src/b.sh: missing check\n' >"$CASE_DIR/findings.md"
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=pass BODY_FILE="$CASE_DIR/findings.md"
+  expect_status 0
+  expect_call 'pr comment 7 -R soodoh/example --body-file * <<< ## Agent review: Approved by agent review\n\nReviewed commit abc123.\n\n1. src/a.sh: unquoted variable\n2. src/b.sh: missing check'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
+}
+
+
+## review follow-ups (scripts/lib/follow-ups.sh), through review-result.sh
+
+# write_review_files: write the review comment body and set follow_up_env, the
+# variables that point the script at it and at $CASE_DIR/follow-ups.json (which
+# the case writes itself).
+write_review_files() {
+  printf '## Findings\n\nSomething is wrong.\n' >"$CASE_DIR/body.md"
+  follow_up_env=("BODY_FILE=$CASE_DIR/body.md" "FOLLOW_UPS_FILE=$CASE_DIR/follow-ups.json")
+}
+
+# A human verdict is terminal: a new follow-up is filed as a needs-triage issue
+# and one that matches an open issue (trimmed, any case) is only linked.
+t_review_follow_ups_filed_on_human() {
+  write_review_files
+  cat >"$CASE_DIR/follow-ups.json" <<'EOF'
+[{"title": "Parser drops the last token", "body": "Steps to reproduce."},
+ {"title": "existing bug in the parser", "body": "Already tracked."}]
+EOF
+  fixtures review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human "${follow_up_env[@]}"
+  expect_status 0
+  expect_call_count 1 'issue create *'
+  expect_call 'issue create -R soodoh/example --label needs-triage --title Parser drops the last token --body-file * <<< Found by the agent review of #7 at commit abc123: https://github.com/soodoh/example/pull/7#issuecomment-1\n\nSteps to reproduce.'
+  expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *### Follow-ups*- Filed: https://github.com/soodoh/example/issues/21*- Already open: https://github.com/soodoh/example/issues/5*'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+}
+
+t_review_follow_ups_filed_on_pass() {
+  write_review_files
+  printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-no-protected-path review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=pass "${follow_up_env[@]}"
+  expect_status 0
+  expect_call_count 1 'issue create *--title Deferred cleanup --body-file *'
+  expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *- Filed: https://github.com/soodoh/example/issues/21*'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
+}
+
+# A changes round that dispatches fix files nothing and leaves no links.
+t_review_follow_ups_held_on_a_fix_round() {
+  write_review_files
+  printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-dispatch-fix review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml "${follow_up_env[@]}"
+  expect_status 0
+  expect_no_call 'issue list *'
+  expect_no_call 'issue create *'
+  expect_no_call 'api -X PATCH *'
+  expect_stderr '::notice::not filing review follow-ups on a changes round that dispatches fix*'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
+}
+
+# Once the review has failed MAX_ROUNDS times, changes escalates, so it files.
+t_review_follow_ups_filed_when_changes_escalates() {
+  write_review_files
+  printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-two-failed-rounds review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes "${follow_up_env[@]}"
+  expect_status 0
+  expect_call_count 1 'issue create *'
+  expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *- Filed: *'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call 'workflow run *'
+}
+
+# Renovate reviews read untrusted release notes, so they never file.
+t_review_follow_ups_ignored_on_renovate() {
+  write_review_files
+  printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=pass PROTECTED_PATHS= "${follow_up_env[@]}"
+  expect_status 0
+  expect_no_call 'issue list *'
+  expect_no_call 'issue create *'
+  expect_no_call 'api -X PATCH *'
+  expect_stderr '::notice::ignoring review follow-ups on a renovate PR*'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
+}
+
+# At most 5 issues per review; each one left over is named in a warning, and
+# a title repeated in the same review (here with a backslash) is filed and
+# listed once.
+t_review_follow_ups_cap_and_in_review_duplicates() {
+  write_review_files
+  cat >"$CASE_DIR/follow-ups.json" <<'EOF'
+[{"title": "One", "body": "b"}, {"title": "Fix C:\\temp path", "body": "b"},
+ {"title": "fix c:\\temp PATH ", "body": "b"}, {"title": "Three", "body": "b"},
+ {"title": "Four", "body": "b"}, {"title": "Five", "body": "b"},
+ {"title": "Six", "body": "b"}, {"title": "Seven", "body": "b"}]
+EOF
+  fixtures review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human "${follow_up_env[@]}"
+  expect_status 0
+  expect_call_count 5 'issue create *'
+  expect_call_count 1 'issue create *--title Fix C:\temp path --body-file *'
+  expect_stderr '::warning::not filed (cap of 5 reached; left in the review comment): Six'
+  expect_stderr '::warning::not filed (cap of 5 reached; left in the review comment): Seven'
+  expect_call_count 1 'api -X PATCH *'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
+}
+
+# A title that matches an open issue is linked and doesn't count toward the cap.
+t_review_follow_ups_open_match_creates_nothing() {
+  write_review_files
+  printf '[{"title": "Existing bug in the parser", "body": "b"}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human "${follow_up_env[@]}"
+  expect_status 0
+  expect_no_call 'issue create *'
+  expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *- Already open: https://github.com/soodoh/example/issues/5*'
+}
+
+# A gh failure while filing only warns: the check run is still created.
+t_review_follow_ups_failure_does_not_stop_the_check_run() {
+  write_review_files
+  printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-follow-ups-create-fails review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human "${follow_up_env[@]}"
+  expect_status 0
+  expect_call_count 1 'issue create *'
+  expect_stderr '::warning::could not file follow-up 1; it stays in the review comment'
+  expect_no_call 'api -X PATCH *'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+}
+
 ## scripts/pr-closed.sh
 
 closed_env=(REPO=soodoh/example NUMBER=9)
@@ -454,6 +636,70 @@ t_find_conflicts_skips_pr_held_by_owner() {
   expect_no_call 'api *'
   expect_no_call 'pr comment *'
   expect_no_call 'workflow run *'
+}
+
+## find-conflicts.sh attempt budget (#95)
+
+conflict_env=(REPO=soodoh/example AGENT_DISPATCH_WORKFLOW=agents.yml)
+
+# Markers whose bases the head contains are rebases that landed: they cost
+# nothing, so the PR gets a fix, not an escalation, and the new marker names
+# the base branch tip.
+t_find_conflicts_landed_rebases_cost_nothing() {
+  fixtures find-conflicts-landed find-conflicts-write
+  run scripts/find-conflicts.sh "${conflict_env[@]}"
+  expect_status 0
+  expect_call 'api repos/soodoh/example/compare/aaa1111...abc123 --jq .status'
+  expect_call 'api repos/soodoh/example/compare/bbb2222...abc123 --jq .status'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=conflict'
+  expect_call 'pr comment 7 -R soodoh/example --body <!-- agent:conflict-fix --> abc123 base=fff9999\nThis PR conflicts with its base. Dispatched a rebase, attempt 1 of 2.'
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr merge *'
+}
+
+t_find_conflicts_escalates_after_unresolved_attempts() {
+  fixtures find-conflicts-unresolved find-conflicts-write review-result
+  run scripts/find-conflicts.sh "${conflict_env[@]}"
+  expect_status 0
+  expect_call 'api repos/soodoh/example/compare/aaa1111...abc123 --jq .status'
+  expect_call 'api repos/soodoh/example/compare/bbb2222...abc123 --jq .status'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call "pr comment 7 -R soodoh/example --body @soodoh this PR still conflicts with its base after 2 rebase attempts that didn't resolve the conflict."
+  expect_no_call 'workflow run *'
+  expect_no_call 'api repos/soodoh/example/branches/*'
+}
+
+# A marker with no base= and a marker whose compare fails both count as
+# unresolved (the failed compare warns), and the sweep goes on to PR 8.
+t_find_conflicts_legacy_and_failed_compare_count_as_unresolved() {
+  fixtures find-conflicts-legacy find-conflicts-write review-result
+  run scripts/find-conflicts.sh "${conflict_env[@]}"
+  expect_status 0
+  expect_stderr '::warning::could not compare bbb2222 with abc123; counting that rebase attempt as unresolved'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call "pr comment 7 -R soodoh/example --body @soodoh this PR still conflicts with its base after 2 rebase attempts that didn't resolve the conflict."
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=8 -f reason=conflict'
+  expect_call 'pr comment 8 -R soodoh/example --body <!-- agent:conflict-fix --> def456 base=fff9999\nThis PR conflicts with its base. Dispatched a rebase, attempt 1 of 2.'
+}
+
+# gh writes the error body to stdout when the base tip can't be read; none of
+# it may reach the marker.
+t_find_conflicts_unreadable_base_tip_leaves_no_base_in_the_marker() {
+  fixtures find-conflicts-landed find-conflicts-tip-fails find-conflicts-write
+  run scripts/find-conflicts.sh "${conflict_env[@]}"
+  expect_status 0
+  expect_stderr '::warning::could not read the tip of main for #7; its attempt marker will carry no base'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=conflict'
+  expect_call 'pr comment 7 -R soodoh/example --body <!-- agent:conflict-fix --> abc123\nThis PR conflicts with its base. Dispatched a rebase, attempt 1 of 2.'
+}
+
+t_find_conflicts_dry_run_logs_the_unresolved_count() {
+  fixtures find-conflicts-landed find-conflicts-write
+  run scripts/find-conflicts.sh "${conflict_env[@]}" DRY_RUN=1
+  expect_status 0
+  expect_stderr '#7 conflicts at abc123 after 0 unresolved rebase attempt(s): would fix'
+  expect_no_call 'workflow run *'
+  expect_no_call 'pr comment *'
 }
 
 if (($#)); then
