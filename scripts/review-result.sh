@@ -99,7 +99,7 @@ fi
 
 case "$VERDICT" in
   pass) conclusion=success title="Approved by agent review" ;;
-  changes) conclusion=failure title="Changes requested by agent review" ;;
+  changes) conclusion=failure title="$REVIEW_CHANGES_TITLE" ;;
   human) conclusion=failure title="Needs a human decision" ;;
   # cancelled blocks the merge like failure but isn't counted as a review round.
   error) conclusion=cancelled title="Agent review did not finish" ;;

@@ -2,6 +2,11 @@
 # The owner replied on an issue or PR labelled agent-waiting: remove the label
 # and re-run the stage that was waiting, telling it the owner replied.
 #
+# On an agent PR (one escalate handed to the owner), the reply also takes the
+# PR back from the owner: it removes ready-for-human from the PR and from the
+# issues it closes, and turns auto-merge back on when AUTO_MERGE is true. The
+# fix run then re-reviews the PR if it pushes nothing.
+#
 #   agent PR                    -> fix (reason: owner)
 #   spec issue                  -> to-tickets
 #   untriaged issue             -> triage
@@ -9,8 +14,10 @@
 #
 # Environment:
 #   REPO, NUMBER, COMMENTER   the thread and who commented
+#   AUTO_MERGE=true           turn auto-merge back on for an agent PR (default off)
 #   DRY_RUN=1                 print the stage without writing
-#   GH_TOKEN                  Agent App token: issues and actions write, pull_requests read
+#   GH_TOKEN                  Agent App token: issues, actions, pull_requests and
+#                             contents write (contents for the auto-merge toggle)
 set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -41,6 +48,19 @@ fi
 out stage "$stage"
 if [[ "${DRY_RUN:-}" == "1" ]]; then exit 0; fi
 
-gh issue edit "$NUMBER" -R "$REPO" --remove-label "$LABEL_WAITING" >/dev/null
+if [[ "$stage" == "fix" ]]; then
+  gh issue edit "$NUMBER" -R "$REPO" --remove-label "$LABEL_WAITING,$LABEL_HUMAN" >/dev/null
+  while read -r issue; do
+    [[ -n "$issue" ]] || continue
+    gh issue edit "$issue" -R "$REPO" --remove-label "$LABEL_HUMAN" >/dev/null ||
+      warn "could not remove $LABEL_HUMAN from issue #$issue"
+  done < <(closing_issues "$REPO" "$NUMBER" || true)
+  if [[ "${AUTO_MERGE:-}" == "true" ]]; then
+    gh pr merge "$NUMBER" -R "$REPO" --auto --squash ||
+      warn "could not turn auto-merge back on for #$NUMBER"
+  fi
+else
+  gh issue edit "$NUMBER" -R "$REPO" --remove-label "$LABEL_WAITING" >/dev/null
+fi
 dispatch "$REPO" "$stage" "$NUMBER" "$reason"
 summary "Owner replied on #$NUMBER; dispatched $stage."

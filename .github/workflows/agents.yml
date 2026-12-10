@@ -1,9 +1,9 @@
 # Agents for agent-workflows itself: templates/agents.yml with two changes.
-# implement passes auto-merge: false, so the owner merges or closes every agent
-# PR here (CODEOWNERS and the ruleset also require it). Closing a PR closes its
-# issue (pr-closed). review passes renovate-uses-exemption: false, so the owner
-# reads every change to .github/, including Renovate's action bumps. Keep the
-# rest in step with the template.
+# implement and respond pass auto-merge: false, so the owner merges or closes
+# every agent PR here (CODEOWNERS and the ruleset also require it). Closing a
+# PR closes its issue (pr-closed). review passes renovate-uses-exemption: false,
+# so the owner reads every change to .github/, including Renovate's action
+# bumps. Keep the rest in step with the template.
 
 name: Agents
 
@@ -99,6 +99,7 @@ jobs:
     permissions: {}
     with:
       number: ${{ github.event.issue.number }}
+      auto-merge: false
     secrets: inherit
 
   review:
