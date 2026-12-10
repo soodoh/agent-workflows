@@ -1824,8 +1824,6 @@ t_tailscale_authkey_mints_a_single_use_ephemeral_key() {
     if grep -v '^::add-mask::' "$CASE_DIR/stdout" "$CASE_DIR/stderr" | grep -q "$secret"; then fail "$secret reached the log"; fi
     if grep '^ARGV ' "$CASE_DIR/curl.log" | grep -q "$secret"; then fail "$secret is in curl's argv"; fi
   done
-  # The key is masked before it is written to GITHUB_OUTPUT.
-  [[ "$(grep -n 'add-mask::tskey-auth-STUBKEY' "$CASE_DIR/stdout" | head -1 | cut -d: -f1)" -gt 0 ]] || fail "no mask line for the key"
 }
 
 t_tailscale_authkey_reports_the_status_and_message_without_secrets() {

@@ -59,8 +59,8 @@ curl_cfg_quote() {
 
 # call URL OUTFILE CONFIG_LINES: POST with the curl config lines CONFIG_LINES
 # on stdin (so a credential is never in argv or the log), print the HTTP status.
-# A curl failure prints no status or 000, and neither is a 2xx. A POST is not retried: a second key
-# request could mint a second key.
+# A curl failure prints no status or 000; neither is a 2xx. A POST is not
+# retried: a second request could mint a second key.
 call() {
   local url="$1" outfile="$2" lines="$3"
   curl -q -sS -o "$outfile" -w '%{http_code}' --max-time 30 -X POST -K - <<EOF || true
@@ -74,7 +74,7 @@ EOF
 # fail STEP CODE FILE: report the HTTP status and Tailscale's message.
 fail() {
   local step="$1" code="$2" file="$3"
-  die "$step failed with HTTP $code: $(jq -r '.message // .error_description // .error // empty' "$file" 2>/dev/null | head -c 300)"
+  die "$step failed with HTTP $code: $(jq -r '.message // .error_description // .error // empty' "$file" 2>/dev/null | tr -d '\r\n' | head -c 300)"
 }
 
 resp="$(mktemp)"
