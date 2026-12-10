@@ -91,4 +91,5 @@ openfit's visual suites pass under the rootless daemon, so it renders the same p
 **Evidence.**
 - [Probe run 48493489413](https://github.com/soodoh/agent-workflows/actions/runs/48493489413) (session fix: the sysctl; visual suites; rootful control).
 - [Probe run 48494304581](https://github.com/soodoh/agent-workflows/actions/runs/48494304581) (each AppArmor option; session fix: rootlesskit at `/usr/bin/rootlesskit`; why the `/etc` and `/usr/local/bin` writes succeed; visual suites).
+- [PR #168 body](https://github.com/soodoh/agent-workflows/pull/168), the Evidence section.
 - openfit [CI run 48489760758](https://github.com/soodoh/openfit/actions/runs/48489760758) (`Visual / components`, `Visual / app` at `2289084`).
