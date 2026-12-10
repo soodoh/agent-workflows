@@ -100,6 +100,12 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    # Read by the publish job. Job outputs are evaluated when the job ends,
+    # including after a failure, timeout or cancellation.
+    outputs:
+      setup-outcome: ${{ steps.setup.outcome }}
+      session-outcome: ${{ steps.claude.outcome }}
+      result: ${{ steps.claude.outputs.structured_output }}
     steps:
       - name: Set up the agent
         id: setup
@@ -107,7 +113,7 @@ jobs:
         with:
           app-id: ${{ vars.AGENT_APP_ID }}
           private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
-          # The session only reads; the publish step below gets its own token.
+          # The session only reads; the publish job gets its own token.
           permission-contents: read
           permission-issues: read
           permission-pull-requests: read
@@ -161,9 +167,24 @@ jobs:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: '"$AGENT_WORKFLOWS_DIR/scripts/session-summary.sh"'
 
+  # Publishing runs in its own job so nothing the session wrote to $GITHUB_ENV,
+  # $GITHUB_PATH or the runner's files reaches the write token. It runs whenever
+  # the review job's setup succeeded, even when the session failed or was
+  # cancelled, so the check ends as cancelled instead of missing.
+  publish:
+    needs: [gate, review]
+    if: always() && needs.review.outputs.setup-outcome == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: agents
+      deployment: false
+    permissions: {}
+    steps:
+      - uses: soodoh/agent-workflows/.github/actions/tools@main
+
       - name: Mint the publish token
         id: publish-token
-        if: always() && steps.setup.outcome == 'success'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.AGENT_APP_ID }}
@@ -175,7 +196,6 @@ jobs:
           permission-actions: write
 
       - name: Publish the review
-        if: always() && steps.publish-token.outcome == 'success'
         env:
           GH_TOKEN: ${{ steps.publish-token.outputs.token }}
           REPO: ${{ github.repository }}
@@ -184,8 +204,8 @@ jobs:
           KIND: ${{ needs.gate.outputs.kind }}
           MAX_ROUNDS: ${{ inputs.max-rounds }}
           PROTECTED_PATHS: ${{ inputs.protected-paths }}
-          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
-          RESULT: ${{ steps.claude.outputs.structured_output }}
+          CLAUDE_OUTCOME: ${{ needs.review.outputs.session-outcome }}
+          RESULT: ${{ needs.review.outputs.result }}
         run: |
           VERDICT=error
           SUMMARY="The review session did not finish ($CLAUDE_OUTCOME). Re-run the review job or push a new commit."

@@ -86,7 +86,7 @@ One App, `soodoh-agent` (bot login `soodoh-agent[bot]`, kept in `vars.AGENT_BOT_
 | triage | issues: write; contents, pull_requests: read |
 | to-tickets | issues: write; contents, pull_requests: read |
 | review session | contents, issues, pull_requests: read |
-| review publish step | pull_requests, issues, checks, actions: write; contents: read |
+| review publish job | pull_requests, issues, checks, actions: write; contents: read |
 | ci-failure | contents, issues, pull_requests, actions: write |
 | respond | issues, actions: write; pull_requests: read |
 | unblock | actions: write; issues, pull_requests: read |
@@ -114,7 +114,7 @@ A PR author can't approve its own PR, and the single App both writes and reviews
 
 The owner's own PRs get a passing `agent-review` check without a model review (the `owner-pass` job), so they merge on CI alone. External PRs get no check; the owner reviews and merges them.
 
-A PR that changes `.github/` never passes on its own: the publish step turns a passing verdict into `failure` with `ready-for-human`, and the owner merges it after reading the change (the admin role bypasses the ruleset). This backs up the ruleset's code-owner rule, which doesn't reliably hold such PRs: with 0 required approvals and "require review from code owners", a probe PR authored by the sole code owner showed `CLEAN` (mergeable without review), while 1 required approval showed `BLOCKED`. Whether the rule holds a PR from a non-owner author such as the App is untested. Change the paths with the review workflow's `protected-paths` input.
+A PR that changes `.github/` never passes on its own: the publish job turns a passing verdict into `failure` with `ready-for-human`, and the owner merges it after reading the change (the admin role bypasses the ruleset). This backs up the ruleset's code-owner rule, which doesn't reliably hold such PRs: with 0 required approvals and "require review from code owners", a probe PR authored by the sole code owner showed `CLEAN` (mergeable without review), while 1 required approval showed `BLOCKED`. Whether the rule holds a PR from a non-owner author such as the App is untested. Change the paths with the review workflow's `protected-paths` input.
 
 For agent PRs, a `failure` dispatches `fix` unless the PR already has 2 earlier `agent-review` failures from the App (counted across the PR's commits), in which case the PR and the issues it closes get `ready-for-human` and auto-merge is turned off. Renovate PRs are reviewed the same way: non-major updates with no breaking-change notes pass; majors and anything doubtful fail with `ready-for-human`. Renovate PRs never get `fix`.
 
@@ -128,7 +128,7 @@ Every agent job sits behind a gate job that runs [`scripts/gate.sh`](scripts/gat
 - **implement**: the issue is open, not a PR, labelled `ready-for-agent`, not a spec (body has both `## Problem Statement` and `## User Stories`, or a heading that starts `## Out of Scope` or `## Non-Goals`, in any case), not `wayfinder:map`, not `agent-working` or `agent-waiting`, has no open blockers (`issue_dependencies_summary.blocked_by`, cross-checked against the open entries of `/dependencies/blocked_by`), and has no open PR on an `agent/<n>-*` branch. The latest `labeled: ready-for-agent` timeline event must be by `soodoh` or the App; when the issue's author is neither, it must be by `soodoh`. The gate then claims the issue with `agent-working`; a final `always()` job removes it.
 - **to-tickets**: same labeler rule; the issue must be a spec with no sub-issues yet (published specs keep `ready-for-agent`). The daily sweep skips specs, so a spec starts /to-tickets only when `ready-for-agent` is added or `task=to-tickets` is dispatched.
 - **triage**: open issue, not claimed or waiting. The agent may apply `ready-for-agent` only when the author is `soodoh` or the App.
-- **review**: open, non-draft PR from this repo by the App or Renovate. The session gets a read-only token, no dependency install, and `--disallowedTools` for package managers, test runners, shells, `./` scripts, git writes and PR comments. `claude-code-action` also treats bot-authored PRs as untrusted and adds its own deny list and restores `.claude/` from the base branch.
+- **review**: open, non-draft PR from this repo by the App or Renovate. The session gets a read-only token, no dependency install, and `--disallowedTools` for package managers, test runners, shells, `./` scripts, git writes and PR comments. The verdict is published by a separate job (`publish`) that runs no session and mints the write token itself, so nothing the session writes to `$GITHUB_ENV`, `$GITHUB_PATH` or the runner can reach that token. It runs whenever the review job's agent setup succeeded, so a failed, timed-out or cancelled session still ends as a `cancelled` check. `claude-code-action` also treats bot-authored PRs as untrusted and adds its own deny list and restores `.claude/` from the base branch.
 - **fix**: open PR from this repo by the App on an `agent/*` branch; `reason` must be `review`, `ci`, `owner` or `conflict`.
 
 `implement` and `fix` each have their own concurrency group, `agent-work-<repo>` and `agent-fix-<repo>`, both with `queue: max`. One run of each can be active per repo at the same time, and up to 100 wait (FIFO) in each queue. Review runs per PR and cancels a stale run.
