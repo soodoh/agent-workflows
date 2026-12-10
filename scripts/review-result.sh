@@ -178,9 +178,16 @@ summary "agent-review on $HEAD_SHA: $conclusion ($VERDICT). Earlier failed round
 # the review runs. A Renovate `changes` verdict files an upgrade issue (deduped
 # by PR URL) rather than acting on the PR, so it is not held back.
 if [[ "$VERDICT" == "human" || ( "$VERDICT" == "changes" && "$KIND" != "renovate" ) ]]; then
-  if held="$(owner_hold "$(gh pr view "$PR" -R "$REPO" --json labels --jq '.labels[].name')")"; then
-    log "PR #$PR: no follow-up for the $VERDICT verdict, labelled $held and waiting on the owner"
-    summary "PR #$PR: no follow-up for the $VERDICT verdict, labelled $held and waiting on the owner"
+  # A failed read is reported, not fatal: the verdict is already published, and
+  # the follow-up then runs as it did before the hold rule.
+  if ! labels="$(gh pr view "$PR" -R "$REPO" --json labels --jq '.labels[].name')"; then
+    warn "could not read the labels of PR #$PR; not checking whether the owner holds it"
+    labels=""
+  fi
+  if held="$(owner_hold "$labels")"; then
+    msg="PR #$PR: no follow-up for the $VERDICT verdict, labelled $held and waiting on the owner"
+    log "$msg"
+    summary "$msg"
     exit 0
   fi
 fi

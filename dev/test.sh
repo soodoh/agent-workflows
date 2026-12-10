@@ -55,14 +55,16 @@ fixtures() {
 # run SCRIPT [NAME=VALUE...]: run SCRIPT with only these variables (plus PATH,
 # HOME, XDG_CACHE_HOME, RUNNER_TEMP, GITHUB_STEP_SUMMARY and the stub's), with stdin from
 # /dev/null and a 60s timeout on the script run. Sets $status, and writes
-# $CASE_DIR/stdout and $CASE_DIR/stderr.
+# $CASE_DIR/stdout and $CASE_DIR/stderr. A case sets script_args=(ARG...) first
+# for a script that takes positional arguments, such as gate.sh.
+script_args=()
 run() {
   local script="$1"
   shift
   env -i PATH="$CASE_DIR/bin:$PATH" HOME="$CASE_DIR" XDG_CACHE_HOME="$CACHE_HOME" RUNNER_TEMP="$CASE_DIR/runner" \
     GITHUB_STEP_SUMMARY="$CASE_DIR/summary" \
     STUB_GH_FIXTURES="${STUB_GH_FIXTURES:-}" STUB_GH_LOG="$CASE_DIR/gh.log" "$@" \
-    "${timeout[@]}" "$ROOT/$script" </dev/null >"$CASE_DIR/stdout" 2>"$CASE_DIR/stderr"
+    "${timeout[@]}" "$ROOT/$script" ${script_args[@]+"${script_args[@]}"} </dev/null >"$CASE_DIR/stdout" 2>"$CASE_DIR/stderr"
   status=$?
 }
 
@@ -343,17 +345,6 @@ t_escalate_disables_auto_merge() {
   expect_call 'issue edit 12 -R soodoh/example --add-label ready-for-human --remove-label ready-for-agent'
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review needs a human decision on this PR: Looks good'
   expect_no_stderr '*auto-merge*'
-}
-
-t_review_held_pr_gets_no_follow_up() {
-  fixtures review-held review-result
-  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
-  expect_status 0
-  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
-  expect_no_call 'pr edit *'
-  expect_no_call 'pr comment *'
-  expect_no_call 'workflow run *'
-  expect_no_call 'api -X POST repos/soodoh/example/actions/workflows/*'
 }
 
 t_escalate_skips_disable_auto_when_off() {
@@ -991,6 +982,115 @@ t_setup_failure_comments_when_the_comments_cannot_be_read() {
   expect_status 0
   expect_stderr '::warning::could not read the comments on #7; posting the setup-failure comment anyway'
   expect_call_count 1 'issue comment 7 -R soodoh/example --body @soodoh agent setup failed*'
+}
+
+# review-result.sh: a PR the owner holds gets the comment and the check run,
+# but no fix dispatch, label, auto-merge change or @-ping.
+# held_review_case DIR VERDICT: run the review on a PR held through fixture DIR.
+held_review_case() {
+  fixtures "$1" review-result
+  printf 'Finding.\n' >"$CASE_DIR/body.md"
+  run scripts/review-result.sh "${review_env[@]}" VERDICT="$2" BODY_FILE="$CASE_DIR/body.md" \
+    AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  expect_call 'pr comment 7 -R soodoh/example --body-file *'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *'
+  expect_stderr "PR #7: no follow-up for the $2 verdict, labelled $3 and waiting on the owner"
+  expect_no_call 'workflow run *'
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr merge *'
+  expect_no_call 'issue edit *'
+  expect_no_call 'pr comment 7 -R soodoh/example --body @*'
+  expect_no_call 'api graphql *'
+}
+
+t_review_changes_on_ready_for_human_pr_gets_no_follow_up() {
+  held_review_case review-held changes ready-for-human
+}
+
+t_review_human_on_ready_for_human_pr_gets_no_follow_up() {
+  held_review_case review-held human ready-for-human
+}
+
+t_review_changes_on_agent_waiting_pr_gets_no_follow_up() {
+  held_review_case review-held-waiting changes agent-waiting
+}
+
+t_review_human_on_agent_waiting_pr_gets_no_follow_up() {
+  held_review_case review-held-waiting human agent-waiting
+}
+
+# A pass that the protected-paths check turns into human is a human verdict.
+t_review_protected_path_pass_on_held_pr_gets_no_follow_up() {
+  fixtures review-held review-protected-path review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=pass
+  expect_status 0
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Needs a human decision"*'
+  expect_stderr 'PR #7: no follow-up for the human verdict, labelled ready-for-human and waiting on the owner'
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr comment *'
+}
+
+t_review_pass_and_error_do_not_read_labels() {
+  fixtures review-no-protected-path review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=pass
+  expect_status 0
+  expect_no_call 'pr view *'
+  fixtures review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=error
+  expect_status 0
+  expect_no_call 'pr view *'
+}
+
+t_review_changes_on_unheld_pr_dispatches_fix() {
+  fixtures review-changes-dispatch review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  expect_call 'pr view 7 -R soodoh/example --json labels --jq *'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr comment *'
+}
+
+# gate.sh pr-fix: a PR the owner holds is fixed only for reason=owner.
+# gate_case DIR REASON: print the gate output for PR 7 through fixture DIR.
+gate_case() {
+  fixtures "$1" gate-pr-fix
+  script_args=(pr-fix soodoh/example 7)
+  run scripts/gate.sh REASON="$2"
+}
+
+t_gate_pr_fix_refuses_held_pr_unless_owner() {
+  local dir label reason
+  for dir in gate-pr-fix-held:ready-for-human gate-pr-fix-waiting:agent-waiting; do
+    label="${dir#*:}"
+    for reason in review ci conflict ""; do
+      gate_case "${dir%%:*}" "$reason"
+      expect_status 0
+      expect_output 'ok=false'
+      expect_output "reason=PR #7 is labelled '$label', so only reason=owner may fix it (reason: ${reason:-unset})"
+    done
+  done
+}
+
+t_gate_pr_fix_allows_held_pr_for_owner() {
+  gate_case gate-pr-fix-held owner
+  expect_status 0
+  expect_output 'ok=true'
+  expect_output 'model=*'
+  gate_case gate-pr-fix-waiting owner
+  expect_status 0
+  expect_output 'ok=true'
+}
+
+t_gate_pr_fix_allows_unheld_pr_for_any_reason() {
+  local reason
+  for reason in review ci conflict owner ""; do
+    gate_case gate-pr-fix-unheld "$reason"
+    expect_status 0
+    expect_output 'ok=true'
+    expect_output 'reason=PR #7 passed the fix guards'
+  done
 }
 
 if (($#)); then

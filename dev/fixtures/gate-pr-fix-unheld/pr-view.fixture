@@ -1,0 +1,3 @@
+match: pr view 7 -R soodoh/example --json number,state,isDraft,author,headRefName,headRefOid,baseRefName,headRepository,headRepositoryOwner,labels
+---
+{"number": 7, "state": "OPEN", "isDraft": false, "author": {"login": "app/soodoh-agent"}, "headRefName": "agent/12-fix-it", "headRefOid": "abc123", "baseRefName": "main", "headRepository": {"name": "example"}, "headRepositoryOwner": {"login": "soodoh"}, "labels": [{"name": "bug"}]}
