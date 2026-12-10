@@ -11,8 +11,10 @@ set -euo pipefail
 
 command="$(jq -r '.tool_input.command // empty')"
 
-# `git push`, also after `&&`, `;` or `|`, and with options such as `-C dir` or `-c k=v` before it.
-push_re='(^|[^[:alnum:]_./-])git([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+push([[:space:]]|$)'
+# `git push` where a command starts (the start, or after `&&`, `||`, `;`, `|`, `(` or a newline),
+# with options such as `-C dir` or `-c k=v` before it. Words inside a commit message or PR body don't match.
+nl=$'\n'
+push_re="(^|[;&|(${nl}])[[:space:]]*git([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+push([[:space:];&|)]|\$)"
 [[ "$command" =~ $push_re ]] || exit 0
 
 if ! git fetch -q origin main; then
