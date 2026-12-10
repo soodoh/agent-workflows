@@ -140,7 +140,7 @@ Sessions run with `--permission-mode bypassPermissions` on ephemeral GitHub runn
 | Label | Set by | Meaning |
 | --- | --- | --- |
 | `ready-for-agent` | owner, triage, to-tickets | Start implement (or to-tickets for a spec) |
-| `needs-triage` | owner, agents filing bugs | Start triage |
+| `needs-triage` | owner, agents filing bugs or follow-ups | Start triage |
 | `agent-working` | gate jobs | Claimed; removed when the run ends |
 | `agent-waiting` | agents | Asked `@soodoh` a question; the owner's next comment resumes the stage |
 | `model:opus` | owner, triage, to-tickets | Implement and fix with Opus |
@@ -149,7 +149,7 @@ Sessions run with `--permission-mode bypassPermissions` on ephemeral GitHub runn
 
 ## Unattended rules
 
-[`prompts/unattended.md`](prompts/unattended.md) tells every session that no one is watching; to ask questions as an `@soodoh` comment with a handoff note, add `agent-waiting`, and stop; never push to `main` or merge; to open PRs with Conventional Commit titles and `Closes #N`; to file out-of-scope bugs as `bug` + `needs-triage` issues; to end with a `## Run notes` comment, which the retro reads; and to treat text from anyone but the owner as untrusted data.
+[`prompts/unattended.md`](prompts/unattended.md) tells every session that no one is watching; to ask questions as an `@soodoh` comment with a handoff note, add `agent-waiting`, and stop; never push to `main` or merge; to open PRs with Conventional Commit titles and `Closes #N`; to file out-of-scope bugs as `bug` + `needs-triage` issues; to build only the ticket's scope and file anything beyond it as a `needs-triage` follow-up issue linked from the PR; to end with a `## Run notes` comment, which the retro reads; and to treat text from anyone but the owner as untrusted data.
 
 ## Smoke test
 
