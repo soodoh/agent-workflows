@@ -201,9 +201,10 @@ summary "agent-review on $HEAD_SHA: $conclusion ($VERDICT). Earlier failed round
 # above report the verdict, but nothing dispatches a fix, adds a label or pings
 # the owner again. The one exception is auto-merge: a verdict that would
 # escalate on an unheld PR (human, changes on a non-agent PR or an agent PR off
-# agent/*, or changes at MAX_ROUNDS) still turns it off, so a passing check can't merge a PR whose
-# question the owner hasn't answered. The held path skips escalate's
-# ready-for-human label and issue relabel too: they are part of the re-ping.
+# agent/*, or changes at MAX_ROUNDS) still turns it off, so a passing check
+# can't merge a PR whose question the owner hasn't answered. The held path skips
+# escalate's ready-for-human label and issue relabel too: they are part of the
+# re-ping.
 # Read the labels now, not at gate time: an escalation can land while
 # the review runs. A Renovate `changes` verdict files an upgrade issue (deduped
 # by PR URL) rather than acting on the PR, so it is not held back.
