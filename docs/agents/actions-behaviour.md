@@ -13,11 +13,31 @@ Actions behaviour this repo depends on that the GitHub docs don't state. The fil
 | a failing step | yes | `failure` | populated | not set |
 | success | yes | `success` | populated | not set |
 
-**Conditions.** Both jobs were plain jobs in the same workflow run, not a called workflow (`uses:`). The upstream job had job-level `concurrency` with `cancel-in-progress: true`, `timeout-minutes`, step outputs exposed as job outputs, and a step that wrote to `$GITHUB_ENV`. The `setup-outcome` output in the downstream `if:` was `success` in all four cases. The probe used no secrets and ran on a throwaway `agent/37-probe` branch, since deleted.
+**Conditions.** Both jobs were plain jobs in the same workflow run, not a called workflow (`uses:`); [the next section](#downstream-always-jobs-in-a-called-workflow) covers that case. The upstream job had job-level `concurrency` with `cancel-in-progress: true`, `timeout-minutes`, step outputs exposed as job outputs, and a step that wrote to `$GITHUB_ENV`. The `setup-outcome` output in the downstream `if:` was `success` in all four cases. The probe used no secrets and ran on a throwaway `agent/37-probe` branch, since deleted.
 
 **Evidence.**
 - [PR #44 body](https://github.com/soodoh/agent-workflows/pull/44), the Evidence section.
 - [#37 implement run notes](https://github.com/soodoh/agent-workflows/issues/37#issuecomment-7572339062).
+
+## Downstream `always()` jobs in a called workflow
+
+**Fact.** When the upstream and downstream jobs are in a workflow that the caller runs with a job-level `uses:`, a downstream job with `needs: [..., upstream]` and `if: always() && <condition>` still runs after the upstream job ends badly, and reads the upstream job's outputs. Four endings were observed, in `review.yml` (`review` → `publish`, whose `if:` is `always() && needs.review.outputs.setup-outcome == 'success'`) and in `implement.yml` (`implement` → `release`, whose `if:` is `always() && needs.gate.outputs.ok == 'true'`):
+
+| Upstream ends by | Downstream runs | What the downstream job read from the upstream job's outputs |
+| --- | --- | --- |
+| `concurrency` cancel during the session step | yes: `publish` succeeded | `session-outcome` = `cancelled`; `structured-output` empty. The `gate` job's outputs (`number`, `head_sha`) were populated |
+| `concurrency` cancel after the session step succeeded (the job's conclusion was `cancelled`) | yes: `publish` succeeded | `session-outcome` = `success`; `structured-output` held the verdict JSON |
+| `concurrency` cancel during `Set up the agent` | no: `publish` was skipped | not read. The skip is what the `if:` gives when `setup-outcome` isn't `success`; the output's value was not read in the run |
+| a failing `Set up the agent` step | yes: `release` succeeded | `release` reads only `gate` outputs (`number` was populated), so this shows that the job runs, not what the upstream outputs hold |
+
+**Conditions.** The jobs were called from this repo's own `agents.yml` with `uses: soodoh/agent-workflows/.github/workflows/<name>.yml@main`, so the called workflow's jobs ran inside the caller's workflow run. The three `review.yml` cases ran on `pull_request_target`, the `implement.yml` case on `workflow_dispatch`. The `review` job had job-level `concurrency` with `cancel-in-progress: true`, `timeout-minutes: 45`, and `setup-outcome`, `session-outcome` and `structured-output` exposed as job outputs. Each cancel came from a newer run of the same concurrency group; the check-run annotation reads "Canceling since a higher priority waiting request for agent-review-…-<PR> exists". The `implement.yml` `implement` job failed in `Set up the agent` with "Process completed with exit code 1", not through a cancel. The job `if:` conditions quoted above are those on `main` on 2026-12-10, not re-read at each run's commit. Not observed in a called workflow: an upstream job that hits `timeout-minutes`, and one whose session step fails (rather than a setup step) while a downstream job reads its outputs. Don't take those two as covered by the plain-job table above.
+
+**Evidence.** Re-checked with `gh api repos/<repo>/actions/runs/<id>/jobs` (job and step conclusions), `gh api --allow-escape-sequences repos/<repo>/actions/jobs/<publish job id>/logs` (the `CLAUDE_OUTCOME:` and `RESULT:` env lines) and `gh api repos/<repo>/check-runs/<review job id>/annotations` (the cancel reason).
+- Cancel during the session step: runs [48492746900](https://github.com/soodoh/agent-workflows/actions/runs/48492746900) (PR #160), [48497912001](https://github.com/soodoh/agent-workflows/actions/runs/48497912001) (PR #157) and [48498179451](https://github.com/soodoh/agent-workflows/actions/runs/48498179451) (PR #128). The `Review` step's conclusion was `cancelled` and `CLAUDE_OUTCOME` was `cancelled` in each.
+- Cancel after the session step succeeded: run [48482838389](https://github.com/soodoh/agent-workflows/actions/runs/48482838389) (PR #135). No step in `review / review` ended other than `success` or `skipped`, and `publish` logged `CLAUDE_OUTCOME: success` and a `RESULT` with `"verdict":"pass"`.
+- Cancel during setup: run [48495407874](https://github.com/soodoh/agent-workflows/actions/runs/48495407874) (PR #168). `Set up the agent` was `cancelled` and `review / publish` was `skipped`.
+- Failing setup step: soodoh/openbudget run [48472990687](https://github.com/soodoh/openbudget/actions/runs/48472990687). `implement / implement` failed in `Set up the agent` and `implement / release` succeeded.
+- [#184](https://github.com/soodoh/agent-workflows/issues/184), the triage brief that collected these runs.
 
 ## Rootless Docker after root is dropped
 
