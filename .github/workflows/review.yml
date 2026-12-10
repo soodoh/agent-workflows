@@ -119,7 +119,8 @@ jobs:
         run: carry-review.sh compare
 
   # Checks that the first parent's agent-review from the App passed, then posts
-  # the carried check on the new head. The review job runs unless this succeeds.
+  # the carried check on the new head. The review job runs unless this job
+  # carried the check over (its `carried` output is true).
   carry-pass:
     needs: [gate, carry]
     if: needs.carry.outputs.carry == 'true'
