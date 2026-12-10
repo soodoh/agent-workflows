@@ -47,7 +47,7 @@ on:
         type: string
         default: ""
       reason:
-        description: "fix: review, ci or owner. Others: owner-replied, or empty."
+        description: "fix: review, ci, owner or conflict. Others: owner-replied, or empty."
         type: string
         default: ""
   schedule:
