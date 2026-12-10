@@ -209,13 +209,16 @@ jobs:
 
       # No session ran, so the PR check never reaches the no-PR miss count and
       # the comment carries no NO_PR_MARKER. ready-for-agent stays, so the daily
-      # sweep retries the issue.
+      # sweep retries the issue. The script pings once per failure streak.
+      - uses: soodoh/agent-workflows/.github/actions/tools@main
+        if: always() && needs.implement.outputs.setup-outcome == 'failure'
+
       - name: Report a failed setup
         if: always() && needs.implement.outputs.setup-outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ needs.gate.outputs.number }}
+          KIND: implement
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          gh issue comment "$NUMBER" -R "$REPO" --body "@soodoh agent setup failed before the session started, so no code was written: $RUN_URL. The issue keeps \`ready-for-agent\`, and the daily sweep will retry it." >/dev/null
+        run: report-setup-failure.sh

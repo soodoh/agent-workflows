@@ -192,12 +192,14 @@ jobs:
           permission-pull-requests: write
           permission-issues: write
 
+      - uses: soodoh/agent-workflows/.github/actions/tools@main
+
       - name: Comment on the PR
         env:
           GH_TOKEN: ${{ steps.comment-token.outputs.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ needs.gate.outputs.number }}
+          KIND: fix
           REASON: ${{ inputs.reason }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          gh pr comment "$NUMBER" -R "$REPO" --body "@soodoh agent setup failed before the fix session started, so nothing was pushed: $RUN_URL. Nothing retries a fix automatically. To run it again: \`gh workflow run agents.yml --ref main -f task=fix -f number=$NUMBER -f reason=$REASON\`." >/dev/null
+        run: report-setup-failure.sh

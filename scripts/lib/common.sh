@@ -382,6 +382,8 @@ RETRO_MARKER="<!-- agent:retro-reviewed -->"
 CONFLICT_FIX_MARKER="<!-- agent:conflict-fix -->"
 # Posted on an issue when an implement run ends without a PR.
 NO_PR_MARKER="<!-- agent:no-pr -->"
+# Posted on an issue or PR when agent setup fails (scripts/report-setup-failure.sh).
+SETUP_FAILURE_MARKER="<!-- agent:setup-failure -->"
 
 # marker_comments REPO NUMBER MARKER: bodies of the Agent App's comments on an
 # issue or PR that contain MARKER, one JSON string per line.

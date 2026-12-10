@@ -1,0 +1,8 @@
+match: api --paginate repos/soodoh/example/issues/7/comments?per_page=100 --jq *
+---
+[
+ {"user": {"login": "soodoh-agent[bot]"}, "body": "## Run notes\nDone."},
+ {"user": {"login": "github-actions[bot]"}, "body": "@soodoh agent setup failed before the session started: https://example.test/run/1\n<!-- agent:setup-failure -->"},
+ {"user": {"login": "soodoh"}, "body": "Looking into it."},
+ {"user": {"login": "someone-else"}, "body": "<!-- agent:setup-failure --> quoted by a person"}
+]
