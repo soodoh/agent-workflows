@@ -17,7 +17,7 @@
   - No `${x,,}` or `${x^^}`. Use the `lower` helper in `scripts/lib/common.sh`.
   - No `mapfile` or `readarray`. Read with a `while IFS= read -r` loop.
   - No `local -n` namerefs.
-  - No bare `shopt -s inherit_errexit` (bash 4.4+). Write `shopt -s inherit_errexit 2>/dev/null || true`; the ERR trap with `set -E` still fails command substitutions on 3.2.
+  - No bare `shopt -s inherit_errexit` (bash 4.4+). Write `shopt -s inherit_errexit 2>/dev/null || true` only in a script whose ERR trap exits inside subshells, as `on_err` does in `scripts/carry-review.sh`, because that trap (inherited through `set -E`) is what fails a command substitution on 3.2. In any other script, check the substitution's status explicitly.
   - The BSD userland differs from GNU (`mktemp`, `sed`, `date`, `env -i`), so don't rely on GNU-only flags.
 
   Check with `grep -rnE 'declare -A|local -A|mapfile|readarray|local -n|\$\{[a-z_]+(,,|\^\^)|shopt -s inherit_errexit($| *[;&|])' scripts dev --exclude-dir=fixtures`, which should find nothing. To run the tests under bash 3.2 on Linux, build GNU bash 3.2.57 (`CFLAGS='-std=gnu89 -w' CFLAGS_FOR_BUILD='-std=gnu89 -w' ./configure --without-bash-malloc`), put it first on `PATH`, and run `dev/test.sh`.
