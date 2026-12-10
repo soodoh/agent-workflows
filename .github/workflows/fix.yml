@@ -181,6 +181,13 @@ jobs:
           HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
         run: '"$AGENT_WORKFLOWS_DIR/scripts/owner-fix-result.sh"'
 
+      # Last step: the token is useless once the job ends.
+      - name: Revoke the App token
+        if: always()
+        uses: soodoh/agent-workflows/.github/actions/revoke-token@main
+        with:
+          token: ${{ steps.setup.outputs.token }}
+
   # A failed setup can't comment with its own token (it may have failed while
   # minting it), and the caller grants this workflow only issues: read and
   # pull-requests: read, so github.token can't write either. This job runs no

@@ -80,5 +80,18 @@ else
   fail "/$MANUAL_SKILL did not load (session ${session:-none}, transcript ${transcript:-missing})"
 fi
 
+# 6. The session has no root, so it can't read the runner worker's memory,
+#    which holds the job's secrets (agent-setup's drop-root.sh).
+if sudo -n true 2>/dev/null; then fail "sudo -n true succeeds"; else pass "sudo -n true fails"; fi
+if timeout 20 docker ps >/dev/null 2>&1; then fail "docker ps succeeds"; else pass "docker ps fails"; fi
+worker="$(pgrep -f 'Runner.Worker' | head -n 1)"
+if [[ -z "$worker" ]]; then
+  fail "no Runner.Worker process found"
+elif head -c 1 "/proc/$worker/mem" >/dev/null 2>&1; then
+  fail "the runner worker's memory (/proc/$worker/mem) is readable"
+else
+  pass "the runner worker's memory is not readable"
+fi
+
 rm -f "$stream" "$stream2"
 exit "$failed"
