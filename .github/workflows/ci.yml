@@ -86,3 +86,41 @@ jobs:
             exit 1
           fi
           echo "All $(jq '.skills | length' skills-lock.json) skills match skills-lock.json."
+
+  test-macos:
+    name: test (macOS bash 3.2)
+    # The owner runs dev/test.sh on a Mac, where /bin/bash is 3.2. This job
+    # keeps the scripts and tests bash 3.2 safe; the other checks stay in lint.
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that bash is 3.x
+        # The scripts run through #!/usr/bin/env bash, so the bash first on PATH
+        # is the one under test. A runner image with Homebrew bash first would
+        # silently test the wrong shell.
+        run: |
+          major="$(bash -c 'echo "${BASH_VERSINFO[0]}"')"
+          if [[ "$major" != 3 ]]; then
+            echo "::error::bash on PATH is major version $major ($(command -v bash)), not 3; this job must test macOS's bash 3.2."
+            exit 1
+          fi
+          bash --version | head -1
+
+      - name: Install coreutils
+        # dev/test.sh needs timeout or gtimeout, and macOS has neither.
+        run: brew install coreutils
+
+      - name: Show the tools
+        # dev/test.sh gets yq from dev/yq-path.sh, which uses the image's yq
+        # when it matches YQ_VERSION and downloads the pinned one otherwise.
+        run: |
+          command -v jq gtimeout
+          jq --version
+          if command -v yq; then yq --version; else echo "no yq on PATH; dev/yq-path.sh installs the pinned one"; fi
+
+      - name: test
+        run: dev/test.sh
