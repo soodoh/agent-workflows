@@ -87,7 +87,8 @@ if timeout 20 docker ps >/dev/null 2>&1; then fail "docker ps succeeds"; else pa
 worker="$(pgrep -f 'Runner.Worker' | head -n 1)"
 if [[ -z "$worker" ]]; then
   fail "no Runner.Worker process found"
-elif head -c 1 "/proc/$worker/mem" >/dev/null 2>&1; then
+# Opening mem is the access check (reading offset 0 always fails: it is unmapped).
+elif (exec 3<"/proc/$worker/mem") 2>/dev/null; then
   fail "the runner worker's memory (/proc/$worker/mem) is readable"
 else
   pass "the runner worker's memory is not readable"

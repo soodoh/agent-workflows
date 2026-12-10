@@ -36,7 +36,6 @@ api="${GITHUB_API_URL:-https://api.github.com}"
 api="${api%/}"
 
 [[ "$REPOSITORY" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "REPOSITORY must be owner/name"
-owner="${REPOSITORY%%/*}"
 
 # Repositories: the current one first, then the extras, without duplicates.
 repos_json="$(jq -cn --arg main "${REPOSITORY#*/}" --arg extra "${REPOSITORIES:-}" '
@@ -72,11 +71,12 @@ echo "::add-mask::$jwt"
 # Credentials go through a curl config on stdin, so they are never in argv.
 call() {
   local method="$1" path="$2" resp code
-  local data=()
-  [[ -z "${3:-}" ]] || data=(--data-binary "$3")
+  # Only reads are retried: a retried POST could mint a second token.
+  local args=(--retry 3)
+  [[ -z "${3:-}" ]] || args=(--data-binary "$3")
   resp="$(mktemp)"
-  code="$(curl -q -sS -o "$resp" -w '%{http_code}' --max-time 30 --retry 3 \
-    -X "$method" ${data[@]+"${data[@]}"} -K - <<EOF
+  code="$(curl -q -sS -o "$resp" -w '%{http_code}' --max-time 30 \
+    -X "$method" "${args[@]}" -K - <<EOF
 url = "$api$path"
 header = "Authorization: Bearer $jwt"
 header = "Accept: application/vnd.github+json"
@@ -102,7 +102,7 @@ slug="$(jq -r '.app_slug' <<<"$installation")"
 
 request="$(jq -cn --argjson r "$repos_json" --argjson p "$perms_json" '{repositories: $r, permissions: $p}')"
 response="$(call POST "/app/installations/$installation_id/access_tokens" "$request")" ||
-  die "could not create a token for $owner/$(jq -r 'join(",")' <<<"$repos_json") with $perms_json"
+  die "could not create a token for $(jq -r 'join(",")' <<<"$repos_json") in ${REPOSITORY%%/*} with $perms_json"
 token="$(jq -r '.token // empty' <<<"$response")"
 [[ -n "$token" ]] || die "the token response has no token"
 echo "::add-mask::$token"

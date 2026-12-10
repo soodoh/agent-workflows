@@ -137,8 +137,9 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
         run: |
-          if gh api /installation/repositories >/dev/null 2>&1; then
-            echo "- FAIL: the App token still works after the revoke step" >>"$GITHUB_STEP_SUMMARY"
+          err="$(gh api /installation/repositories 2>&1 >/dev/null)" || true
+          if [[ "$err" != *"HTTP 401"* ]]; then
+            echo "- FAIL: the App token did not return 401 after the revoke step: ${err:-it still works}" >>"$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          echo "- PASS: the App token is revoked at the end of the job" >>"$GITHUB_STEP_SUMMARY"
+          echo "- PASS: the App token returns 401 after the revoke step" >>"$GITHUB_STEP_SUMMARY"

@@ -51,7 +51,7 @@ else
   if sudo grep -Eq '^[^#]*NOPASSWD' /etc/sudoers; then
     die "/etc/sudoers itself grants passwordless sudo; not removing it"
   fi
-  # The last sudo call: it removes the rule it runs under.
+  # This removes the rule sudo runs under, so no sudo call after it works.
   sudo find /etc/sudoers.d -maxdepth 1 -type f -exec grep -qE '^[^#]*NOPASSWD' {} \; -print -delete |
     sed 's/^/Removed /' >&2
   sudo -K 2>/dev/null || true
