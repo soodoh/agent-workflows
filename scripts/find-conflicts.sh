@@ -5,12 +5,14 @@
 # otherwise sit with auto-merge on and no CI, never merging.
 #
 # Attempts are marker comments (CONFLICT_FIX_MARKER plus the head SHA) that the
-# Agent App posts on the PR. GitHub computes mergeability lazily, so a PR still
-# UNKNOWN is left for the next run (every issue close and the daily sweep).
+# Agent App posts on the PR. GitHub computes mergeability lazily: the sweep runs
+# right after a merge, when every open PR reads UNKNOWN, so it asks again for up
+# to about a minute before leaving a PR for the next run.
 #
 # Environment:
 #   REPO           owner/name
 #   MAX_ATTEMPTS   default 2
+#   MERGEABLE_TRIES, MERGEABLE_WAIT  polls of an UNKNOWN PR (default 12 x 5s)
 #   DRY_RUN=1      list what would happen without writing
 #   GH_TOKEN       Agent App token: issues, pull_requests write; actions write
 set -euo pipefail
@@ -23,9 +25,23 @@ MAX_ATTEMPTS="${MAX_ATTEMPTS:-2}"
 prs="$(gh pr list -R "$REPO" --state open --author "app/$(agent_app_slug)" --limit 100 \
   --json number,headRefName --jq '.[] | select(.headRefName | startswith("agent/")) | .number')"
 
+# Print the PR's mergeable state, head and draft flag once GitHub has computed
+# mergeability, or as UNKNOWN after the last try.
+pr_state() {
+  local json tries=0
+  while :; do
+    json="$(gh pr view "$1" -R "$REPO" --json mergeable,headRefOid,isDraft)"
+    [[ "$(jq -r '.mergeable' <<<"$json")" != "UNKNOWN" ]] && break
+    ((++tries >= ${MERGEABLE_TRIES:-12})) && break
+    sleep "${MERGEABLE_WAIT:-5}"
+  done
+  printf '%s' "$json"
+}
+
 conflicting=()
 for pr in $prs; do
-  json="$(gh pr view "$pr" -R "$REPO" --json mergeable,headRefOid,isDraft)"
+  json="$(pr_state "$pr")"
+  [[ "$(jq -r '.mergeable' <<<"$json")" == "UNKNOWN" ]] && log "#$pr: mergeability still UNKNOWN; left for the next run"
   [[ "$(jq -r '.mergeable' <<<"$json")" == "CONFLICTING" ]] || continue
   [[ "$(jq -r '.isDraft' <<<"$json")" == "false" ]] || continue
   sha="$(jq -r '.headRefOid' <<<"$json")"
