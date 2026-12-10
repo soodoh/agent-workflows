@@ -29,6 +29,10 @@ The session ends as soon as you stop, so finish every step before your final mes
 
 When you find a bug outside the current task, file a new issue labelled `bug` and `needs-triage` that references the current issue, then continue with your task. Don't fix it in this run.
 
+## Scope beyond the ticket
+
+Build the behaviour the ticket and its spec ask for. When you think more is needed (a wider check, extra fields removed, a changed message), file it as a follow-up issue labelled `needs-triage` that references the ticket, and link it from the PR. The PR ships the ticket's scope.
+
 ## Run notes
 
 End every run with a comment on the issue (or PR, if there is no issue) that starts with the heading `## Run notes`. List friction, missing context, and checks that were slow or failed, with what you did about each. Keep it under 15 lines. Run notes are for the retro only: post anything another open ticket needs (a gotcha, deferred scope, groundwork you left for it) as a short comment on that ticket, and link it from your notes. The retro reads these notes, and counts them to decide when to run.
