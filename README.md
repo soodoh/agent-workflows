@@ -89,7 +89,7 @@ One App, `soodoh-agent` (bot login `soodoh-agent[bot]`, kept in `vars.AGENT_BOT_
 | respond | issues, actions: write; pull_requests: read |
 | unblock | actions: write; issues, pull_requests: read |
 | pr-closed | issues: write; pull_requests: read |
-| retro | issues: write; contents, pull_requests, actions: read (current repo and `agent-workflows`). A separate issues and pull_requests write token, not given to the session, marks the reviewed run notes |
+| retro | issues: write; contents, pull_requests, actions: read (current repo and `agent-workflows`). A separate issues and pull_requests write token, minted in a separate `mark` job that runs no agent session, marks the reviewed run notes |
 | smoke | contents, issues: read |
 
 Commits are authored and committed as `<slug>[bot] <ID+<slug>[bot]@users.noreply.github.com>`, with the ID looked up at runtime. The managed settings set `attribution` to empty strings, so Claude Code adds no co-author trailer or "Generated with" line, and the unattended rules forbid them too. `claude-code-action` only adds `Co-authored-by` trailers in tag mode; these workflows always pass a `prompt`, which selects agent mode.

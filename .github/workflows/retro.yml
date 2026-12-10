@@ -39,6 +39,15 @@ env:
 
 permissions: {}
 
+# One retro at a time. A queued run checks again once the one before it has
+# marked its notes, so a burst of run notes starts one retro. The group is on
+# the workflow, not the retro job, so it is held through the mark job too. In
+# a called workflow GitHub applies it to the calling job. Keep the name
+# different from any group the caller uses, or the two deadlock.
+concurrency:
+  group: agent-retro-${{ github.repository }}
+  queue: max
+
 jobs:
   retro:
     runs-on: ubuntu-latest
@@ -46,14 +55,12 @@ jobs:
     environment:
       name: agents
       deployment: false
-    # One retro at a time. A queued run checks again once the one before it
-    # has marked its notes, so a burst of run notes starts one retro.
-    concurrency:
-      group: agent-retro-${{ github.repository }}
-      queue: max
     permissions:
       contents: read
       id-token: write
+    outputs:
+      run: ${{ steps.due.outputs.run }}
+      note-ids: ${{ steps.due.outputs.note-ids }}
     steps:
       - uses: soodoh/agent-workflows/.github/actions/tools@main
 
@@ -79,6 +86,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/retro"
           NOTES_FILE="$RUNNER_TEMP/retro/notes.json" retro-due.sh
           echo "NOTES_FILE=$RUNNER_TEMP/retro/notes.json" >>"$GITHUB_ENV"
+          # The notes this retro will review, fixed before the session starts.
+          # The mark job marks exactly these, from this output.
+          echo "note-ids=$(jq -c '[.[].id]' "$RUNNER_TEMP/retro/notes.json")" >>"$GITHUB_OUTPUT"
 
       - name: Check the automation repo
         if: steps.due.outputs.run == 'true'
@@ -160,9 +170,24 @@ jobs:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: '"$AGENT_WORKFLOWS_DIR/scripts/session-summary.sh"'
 
-      # The session's token can't edit comments; this one isn't shown to it.
+  # The session's token can't edit comments. This job holds the write token and
+  # runs apart from the session: the session's Bash can write $GITHUB_ENV and
+  # $GITHUB_PATH, which would reach any later step in its own job, including
+  # the one that holds the App private key. It runs only after a due retro
+  # succeeded.
+  mark:
+    needs: retro
+    if: needs.retro.result == 'success' && needs.retro.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: agents
+      deployment: false
+    permissions: {}
+    steps:
+      - uses: soodoh/agent-workflows/.github/actions/tools@main
+
       - name: Mint a token to mark the notes
-        if: steps.due.outputs.run == 'true' && steps.claude.outcome == 'success'
         id: mark-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -172,8 +197,12 @@ jobs:
           permission-pull-requests: write
 
       - name: Mark the reviewed run notes
-        if: steps.due.outputs.run == 'true' && steps.claude.outcome == 'success'
         env:
           GH_TOKEN: ${{ steps.mark-token.outputs.token }}
           REPO: ${{ github.repository }}
-        run: mark-retro-notes.sh
+          NOTE_IDS: ${{ needs.retro.outputs.note-ids }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/retro"
+          # mark-retro-notes.sh reads only .id and rejects non-numeric ids.
+          jq -c '[.[] | {id: .}]' <<<"$NOTE_IDS" >"$RUNNER_TEMP/retro/notes.json"
+          NOTES_FILE="$RUNNER_TEMP/retro/notes.json" mark-retro-notes.sh
