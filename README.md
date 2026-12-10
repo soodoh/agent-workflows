@@ -23,9 +23,9 @@ manual ──> smoke
 
 | Workflow | Trigger in the caller | Agent | What it does |
 | --- | --- | --- | --- |
-| `triage.yml` | `needs-triage` label, or dispatch `task=triage` | Opus, high | `/triage` on one issue, adapted for unattended use |
+| `triage.yml` | `needs-triage` label, or dispatch `task=triage` | Opus, high | `/triage` on one issue, adapted for unattended use; a sub-issue sharing files or a one-way decision with an active sibling is blocked by it |
 | `implement.yml` | `ready-for-agent` label, or dispatch `task=implement` | Sonnet, high (Opus with `model:opus`) | `/implement`, push, PR with `Closes #N`, `gh pr merge --auto --squash` (input `auto-merge: false` leaves the PR for the owner) |
-| `to-tickets.yml` | `ready-for-agent` label on a spec, or dispatch | Opus, high | First pass posts the breakdown, chaining tickets that edit the same files with blocking edges, and waits; second pass publishes sub-issues |
+| `to-tickets.yml` | `ready-for-agent` label on a spec, or dispatch | Opus, high | First pass posts the breakdown (tickets sharing files or a one-way decision are chained) and waits; second pass publishes sub-issues |
 | `respond.yml` | owner comment on an `agent-waiting` issue or PR | none | Removes `agent-waiting` and dispatches the waiting stage |
 | `review.yml` | `pull_request_target` on PRs by the agent App's bot (`vars.AGENT_BOT_LOGIN`) or `renovate[bot]` | Opus, high | `/code-review` of the diff only, PR comment, `agent-review` check run |
 | `fix.yml` | dispatch `task=fix` with `reason=review\|ci\|owner\|conflict` | Sonnet, high (Opus with `model:opus`) | Push follow-up commits to the agent PR (a rebase for `conflict`) and rewrite any PR body claims the new head makes stale; runs in its own queue, beside implement |
