@@ -177,7 +177,7 @@ This repo runs the same agents on itself through `.github/workflows/agents.yml`,
 
 The preset automerges every update type, majors included, through GitHub's native auto-merge, so each repo's required checks are the gate. GitHub Action updates wait 3 days after release; update types without a release timestamp are exempt, as in `security:minimumReleaseAgeNpm`, because Renovate would otherwise hold them indefinitely. The preset leaves out `helpers:pinGitHubActionDigests`, since consumers pin actions by major tag, and disables updates to `soodoh/agent-workflows`, which consumers call at `@main` on purpose.
 
-A change to `default.json` reaches all four repos on Renovate's next run there. This repo extends the preset too and adds digest pinning, the "GitHub Actions" group and the `*_VERSION` regex manager. Renovate PRs here still need the owner's code-owner approval before auto-merge completes.
+A change to `default.json` reaches all four repos on Renovate's next run there. This repo extends the preset too and adds digest pinning, the "GitHub Actions" group (with its own `groupSlug`, because `group:allNonMajor` would otherwise put minor and patch action bumps on its branch) and the `*_VERSION` regex manager, whose tool bumps fall under `group:allNonMajor` and auto-merge. Renovate PRs here still need the owner's code-owner approval before auto-merge completes.
 
 ## Developing
 

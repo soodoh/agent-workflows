@@ -9,7 +9,7 @@
   "automerge": true,
   "packageRules": [
     {
-      "description": "Bump the range in package.json instead of widening it.",
+      "description": "Bump the range instead of widening it.",
       "matchDepTypes": ["dependencies", "devDependencies"],
       "rangeStrategy": "bump"
     },

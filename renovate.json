@@ -5,7 +5,8 @@
     {
       "description": "Group third-party action bumps; they are pinned by SHA with a version comment.",
       "matchManagers": ["github-actions"],
-      "groupName": "GitHub Actions"
+      "groupName": "GitHub Actions",
+      "groupSlug": "github-actions"
     }
   ],
   "customManagers": [
