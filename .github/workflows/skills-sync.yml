@@ -1,0 +1,94 @@
+name: skills-sync
+
+# Update the vendored skills (.agents/skills, skills-lock.json) from upstream
+# with the pinned skills CLI, and open or update one PR on agent/skills-sync for
+# the owner. The Agent App pushes, so CI (and the drift check) runs on the PR.
+# Never merges and never pushes to main.
+
+on:
+  schedule:
+    - cron: "29 6 * * 1" # Mondays
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: skills-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: agents
+      deployment: false
+    permissions: {}
+    env:
+      SKILLS_VERSION: 1.9.1 # renovate: datasource=npm depName=skills
+      BRANCH: agent/skills-sync
+      DISABLE_TELEMETRY: "1"
+      DO_NOT_TRACK: "1"
+    steps:
+      - name: Mint the Agent App token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Update the skills
+        run: npx -y "skills@${SKILLS_VERSION}" update -p -y
+
+      - name: Open or update the PR
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          SLUG: ${{ steps.token.outputs.app-slug }}
+        run: |
+          paths=(.agents/skills skills-lock.json)
+          if [[ -z "$(git status --porcelain -- "${paths[@]}")" ]]; then
+            echo "The vendored skills are up to date." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          name="${SLUG}[bot]"
+          id="$(gh api "/users/${SLUG}%5Bbot%5D" --jq .id)"
+          git config user.name "$name"
+          git config user.email "${id}+${name}@users.noreply.github.com"
+          gh auth setup-git
+
+          git switch -c "$BRANCH"
+          git add -A -- "${paths[@]}"
+          git commit -q -m "chore(skills): sync vendored skills from upstream"
+          changed="$(git diff --stat HEAD~1 -- "${paths[@]}")"
+
+          # Leave the branch alone when it already holds the same update, so an
+          # open PR isn't re-reviewed every week for nothing.
+          if git fetch -q origin "$BRANCH" 2>/dev/null && git diff --quiet FETCH_HEAD HEAD -- "${paths[@]}"; then
+            echo "$BRANCH already has this update." >>"$GITHUB_STEP_SUMMARY"
+          else
+            git push -f origin "HEAD:refs/heads/$BRANCH"
+          fi
+
+          pr="$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
+          if [[ -n "$pr" ]]; then
+            echo "Updated PR #$pr." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh pr create --base main --head "$BRANCH" \
+            --title "chore(skills): sync vendored skills from upstream" \
+            --body-file - >>"$GITHUB_STEP_SUMMARY" <<BODY
+          Weekly sync of \`.agents/skills\` and \`skills-lock.json\` from upstream with \`skills@${SKILLS_VERSION} update -p -y\` (the \`skills-sync\` workflow).
+
+          Agent runs in every consumer repo get these skills from \`main\` (\`agent-setup\` links them into \`~/.claude/skills\`), so merging this changes them everywhere on the next run. Read the skill changes before merging. The \`skills drift\` CI job checks that the files match the lock.
+
+          \`\`\`
+          ${changed}
+          \`\`\`
+          BODY

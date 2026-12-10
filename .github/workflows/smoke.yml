@@ -1,8 +1,9 @@
 name: smoke
 
 # Check the whole agent path in a consumer repo without touching issues or PRs:
-# App token, tailnet, proxy, model lock, project skills, and one run through
-# claude-code-action. Results go to the step summary.
+# App token, tailnet, proxy, model lock, the shared skills agent-setup links
+# into ~/.claude/skills, and one slash-command run through claude-code-action.
+# Results go to the step summary.
 
 on:
   workflow_call:
@@ -12,7 +13,7 @@ on:
         type: string
         default: ""
       model-skill:
-        description: A project skill the model may invoke; it must be listed.
+        description: A shared skill the model may invoke; it must be listed.
         type: string
         default: codebase-design
       manual-skill:
@@ -101,10 +102,11 @@ jobs:
           allowed_bots: ${{ steps.setup.outputs.app-slug }}
           classify_inline_comments: "false"
           path_to_bun_executable: ${{ steps.setup.outputs.bun-path }}
-          prompt: Reply with exactly OK and nothing else. Don't use any tools.
+          # A slash-only skill, so the run shows action sessions load skills by slash command.
+          prompt: /${{ inputs.manual-skill }}
           claude_args: >-
             --model claude-haiku-5-5
-            --max-turns 2
+            --max-turns 3
             --permission-mode bypassPermissions
             --append-system-prompt-file ${{ steps.setup.outputs.prompt-file }}
 
@@ -113,14 +115,18 @@ jobs:
         env:
           OUTCOME: ${{ steps.action.outcome }}
           EXECUTION_FILE: ${{ steps.action.outputs.execution_file }}
+          MANUAL_SKILL: ${{ inputs.manual-skill }}
+          MARKER: ${{ inputs.manual-skill-marker }}
         run: |
           result=""
+          loaded=false
           if [[ -n "$EXECUTION_FILE" && -f "$EXECUTION_FILE" ]]; then
             result="$(jq -r '[.[] | select(.type == "result")] | last | .result // ""' "$EXECUTION_FILE" | head -c 200)"
+            grep -qF "$MARKER" "$EXECUTION_FILE" && loaded=true
           fi
-          if [[ "$OUTCOME" == "success" && "$result" == *OK* ]]; then
-            echo "- PASS: claude-code-action replied through the proxy" >>"$GITHUB_STEP_SUMMARY"
+          if [[ "$OUTCOME" == "success" && -n "$result" && "$loaded" == true ]]; then
+            echo "- PASS: claude-code-action loaded /$MANUAL_SKILL and replied through the proxy" >>"$GITHUB_STEP_SUMMARY"
           else
-            echo "- FAIL: claude-code-action ($OUTCOME) replied: ${result:-nothing}" >>"$GITHUB_STEP_SUMMARY"
+            echo "- FAIL: claude-code-action ($OUTCOME, /$MANUAL_SKILL body loaded: $loaded) replied: ${result:-nothing}" >>"$GITHUB_STEP_SUMMARY"
             exit 1
           fi

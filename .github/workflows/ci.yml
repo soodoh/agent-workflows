@@ -60,3 +60,29 @@ jobs:
       - name: test
         # Offline regression tests for the guard scripts, against dev/stub-gh.
         run: dev/test.sh
+
+  skills:
+    name: skills drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SKILLS_VERSION: 1.9.1 # renovate: datasource=npm depName=skills
+      DISABLE_TELEMETRY: "1"
+      DO_NOT_TRACK: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare .agents/skills with skills-lock.json
+        # Restore the pinned commits into an empty directory and diff. diff -r
+        # also reports a skill folder the lock doesn't list.
+        run: |
+          restored="$(mktemp -d)"
+          cp skills-lock.json "$restored/"
+          (cd "$restored" && npx -y "skills@${SKILLS_VERSION}" install --frozen-lockfile -y)
+          if ! diff -r "$restored/.agents/skills" .agents/skills; then
+            echo "::error::.agents/skills differs from what skills-lock.json restores. Don't edit vendored skills; update them with npx skills@${SKILLS_VERSION} update -p -y (or wait for the weekly skills-sync PR)."
+            exit 1
+          fi
+          echo "All $(jq '.skills | length' skills-lock.json) skills match skills-lock.json."
