@@ -155,15 +155,18 @@ Sessions run with `--permission-mode bypassPermissions` on ephemeral GitHub runn
 
 `gh workflow run agents.yml -R soodoh/<repo> -f task=smoke` checks, and reports in the step summary: the App token and bot identity, the tailnet join and an authenticated `GET /v1/models` on the proxy, that `.claude/skills` resolves (openstudy symlinks the whole directory, the others symlink each skill), `claude -p` through the proxy, that a model outside the list is replaced, that `codebase-design` is visible to the model, that `/wait-what` (which has `disable-model-invocation: true`) loads when invoked as a slash command, and one run through `claude-code-action`.
 
+## Agents on this repo
+
+This repo runs the same agents on itself through `.github/workflows/agents.yml`, a copy of the template whose implement job passes `auto-merge: false`. Retro issues filed here from the consumer repos get triaged, implemented and reviewed like anywhere else, but the owner merges or closes every PR:
+
+- `.github/CODEOWNERS` assigns everything to `@soodoh`, and the `Default` ruleset requires a code-owner approval and the `lint` check, so the Agent App can't merge. The owner merges with an approval or as an admin bypass.
+- Closing an agent PR unmerged closes its issue as not planned (`pr-closed`); merging closes it as completed.
+- `AGENTS.md`, `docs/agents/` and the vendored skills (`.agents/skills`, `.claude/skills`, `skills-lock.json`) give the agents the same `/triage`, `/implement` and `/code-review` as the consumer repos. `AGENT_SETUP_COMMAND` is `none`; agents verify with `dev/lint.sh`.
+- Keep `agents.yml` in step with `templates/agents.yml` when the template changes.
+
 ## Developing
 
-CI runs `shellcheck`, `actionlint` (which also checks `run:` blocks) and `zizmor` on every PR. Run them locally with:
-
-```sh
-shellcheck scripts/*.sh scripts/lib/*.sh
-actionlint && actionlint templates/agents.yml
-uvx zizmor .github/workflows .github/actions templates/agents.yml
-```
+CI runs `shellcheck`, `actionlint` (which also checks `run:` blocks) and `zizmor` on every PR. Run them locally, at CI's pinned versions, with `dev/lint.sh`.
 
 The scripts take their inputs from the environment and print `key=value` lines, so they can be dry-run against a real repo with your own `gh` login, for example `ACTOR=soodoh scripts/gate.sh issue implement soodoh/openfit 106` or `DRY_RUN=1 REPO=soodoh/openfit scripts/find-unblocked.sh`.
 

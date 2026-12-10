@@ -35,7 +35,7 @@ jobs:
           sudo mv actionlint /usr/local/bin/
 
       - name: shellcheck
-        run: shellcheck --version && shellcheck scripts/*.sh scripts/lib/*.sh
+        run: shellcheck --version && shellcheck scripts/*.sh scripts/lib/*.sh dev/*.sh
 
       - name: actionlint
         # Lints run: blocks with shellcheck too.
