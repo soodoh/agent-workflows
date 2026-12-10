@@ -345,6 +345,17 @@ t_escalate_disables_auto_merge() {
   expect_no_stderr '*auto-merge*'
 }
 
+t_review_held_pr_gets_no_follow_up() {
+  fixtures review-held review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'workflow run *'
+  expect_no_call 'api -X POST repos/soodoh/example/actions/workflows/*'
+}
+
 t_escalate_skips_disable_auto_when_off() {
   fixtures escalate-auto-merge-off review-result
   run scripts/review-result.sh "${review_env[@]}" VERDICT=human
