@@ -116,4 +116,4 @@ openfit's visual suites pass under the rootless daemon, so it renders the same p
 **Evidence.**
 - [Probe run 48472942569](https://github.com/soodoh/agent-workflows/actions/runs/48472942569) (jobs `ld-preload`, `composite-output`, `drop-root`).
 - [Probe run 48473562528](https://github.com/soodoh/agent-workflows/actions/runs/48473562528) (worker memory before and after the drop, sudoers contents).
-- The PR that closes [#43](https://github.com/soodoh/agent-workflows/issues/43), the Evidence section.
+- [PR #114 body](https://github.com/soodoh/agent-workflows/pull/114), the Evidence section.
