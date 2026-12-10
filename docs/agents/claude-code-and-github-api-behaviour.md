@@ -23,7 +23,17 @@ Claude Code and GitHub API behaviour this repo depends on. A fact is admitted on
 
 ## App installation tokens expire after an hour
 
-**Fact.** A GitHub App installation access token expires one hour after it is minted. A step that runs more than an hour after `agent-setup` minted its token can't use that token; it has to mint a new one.
+**Fact.** A GitHub App installation access token expires one hour after it is minted.
 
 **Source.**
-- GitHub's docs, "Generating an installation access token for a GitHub App" (https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app): *"The installation access token will expire after 1 hour."* Checked during triage of [#164](https://github.com/soodoh/agent-workflows/issues/164) on 2026-12-10, and again on 2026-12-10 while implementing it.
+- GitHub's docs, "Generating an installation access token for a GitHub App" (https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app): *"The installation access token will expire after 1 hour."* Checked during triage of [#164](https://github.com/soodoh/agent-workflows/issues/164) on 2026-12-10, and again while implementing it the same day.
+
+## Auto-merge mutations: no documented App permission
+
+**Fact.** GitHub's GraphQL reference doesn't say which App permission `enablePullRequestAutoMerge` or `disablePullRequestAutoMerge` needs. An App token with `contents: read`, `pull_requests: write` failed to turn auto-merge off on a consumer PR; this repo's tokens that toggle auto-merge get `contents: write`.
+
+**Conditions.** The failure was seen once, on `disablePullRequestAutoMerge` (through `gh pr merge --disable-auto`). Turning auto-merge on with `contents: read` was never tried.
+
+**Source.**
+- GitHub's GraphQL reference for pull requests (https://docs.github.com/en/graphql/reference/pulls) describes the mutations only as *"Enable the default auto-merge on a pull request."* and *"Disable auto merge on the given pull request."*, with no permission or scope listed anywhere on the page. Read in full while implementing [#164](https://github.com/soodoh/agent-workflows/issues/164) on 2026-12-10.
+- Review run https://github.com/soodoh/openbudget/actions/runs/48436785401 logged `auto-merge was not enabled on #214, or could not be disabled` with the publish token at `contents: read`; openbudget#214 then merged through auto-merge. The [PR #110 body](https://github.com/soodoh/agent-workflows/pull/110) has the timeline.
