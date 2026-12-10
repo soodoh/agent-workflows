@@ -562,6 +562,93 @@ t_find_conflicts_dry_run_logs_the_unresolved_count() {
   expect_no_call 'pr comment *'
 }
 
+## dev/check-prompt-paths.sh
+
+# prompt_paths LINE...: run the check on fixture prompt text, one line per
+# argument, written to $CASE_DIR/p.md, with the real allowlist.
+prompt_paths() {
+  printf '%s\n' "$@" >"$CASE_DIR/p.md"
+  run dev/check-prompt-paths.sh ALLOWLIST=dev/consumer-paths.txt FILES="$CASE_DIR/p.md"
+}
+
+# expect_violations N: stdout holds exactly N violation lines.
+expect_violations() {
+  [[ "$(wc -l <"$CASE_DIR/stdout")" -eq "$1" ]] || fail "expected $1 violation lines, got: $(tr '\n' '|' <"$CASE_DIR/stdout")"
+}
+
+t_prompt_paths_pass_on_main_prompts() {
+  run dev/check-prompt-paths.sh
+  expect_status 0
+}
+
+t_prompt_paths_flag_path_not_in_allowlist() {
+  prompt_paths 'Read docs/agents/workflow.md before you start.'
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: docs/agents/workflow.md"
+  expect_violations 1
+}
+
+t_prompt_paths_read_yaml_prompt_blocks() {
+  cat >"$CASE_DIR/w.yml" <<'YAML'
+on: workflow_call
+jobs:
+  call:
+    uses: ./.github/workflows/other.yml
+  agent:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo docs/agents/ignored.md
+      - with:
+          prompt: |
+            Follow docs/agents/issue-tracker.md.
+            Then read docs/agents/workflow.md.
+YAML
+  run dev/check-prompt-paths.sh ALLOWLIST=dev/consumer-paths.txt FILES="$CASE_DIR/w.yml"
+  expect_status 1
+  expect_output "$CASE_DIR/w.yml: docs/agents/workflow.md"
+  expect_violations 1
+}
+
+t_prompt_paths_flag_root_files() {
+  prompt_paths 'See GLOSSARY.md and CODING_STANDARDS.md.' 'Also see docs/GLOSSARY.md and docs/agents/other.md.'
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: docs/agents/other.md"
+  expect_violations 1
+}
+
+t_prompt_paths_flag_root_file_missing_from_allowlist() {
+  printf 'docs/agents/domain.md\n' >"$CASE_DIR/allow.txt"
+  printf 'See GLOSSARY.md.\n' >"$CASE_DIR/p.md"
+  run dev/check-prompt-paths.sh ALLOWLIST="$CASE_DIR/allow.txt" FILES="$CASE_DIR/p.md"
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: GLOSSARY.md"
+}
+
+t_prompt_paths_accept_allowlisted_and_bare_directory() {
+  prompt_paths 'Follow docs/agents/issue-tracker.md and CODING_STANDARDS.md.' \
+    'Steering files: AGENTS.md, docs/agents/, .claude/.'
+  expect_status 0
+  expect_violations 0
+}
+
+t_prompt_paths_exempt_sentence_naming_automation_repo() {
+  prompt_paths 'This is the rule in the Verification section of docs/agents/workflow.md in soodoh/agent-workflows.'
+  expect_status 0
+}
+
+t_prompt_paths_second_sentence_does_not_exempt() {
+  prompt_paths 'Read docs/agents/workflow.md. The source is soodoh/agent-workflows.'
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: docs/agents/workflow.md"
+}
+
+t_prompt_paths_exemption_covers_only_its_sentence() {
+  prompt_paths 'Read docs/agents/workflow.md in soodoh/agent-workflows. Then read docs/agents/other.md.'
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: docs/agents/other.md"
+  expect_violations 1
+}
+
 if (($#)); then
   cases=("$@")
 else
