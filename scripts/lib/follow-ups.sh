@@ -51,7 +51,7 @@ file_follow_ups() {
   # titles are model output, so they are only ever compared as quoted strings:
   # never subscripts, eval or patterns.
   local -a seen=()
-  local i j title norm body url created=0 dup
+  local i prev title norm body url created=0 dup
   for ((i = 0; i < count; i++)); do
     title="$(jq -r --argjson i "$i" '.[$i] | if (.title | type) == "string" then .title else "" end' "$file")"
     body="$(jq -r --argjson i "$i" '.[$i] | if (.body | type) == "string" then .body else "" end' "$file")"
@@ -69,8 +69,8 @@ file_follow_ups() {
     # Same title earlier in this review: it is already listed.
     # ${seen[@]+...} expands an empty array safely under set -u on bash 3.2.
     dup=0
-    for j in ${seen[@]+"${seen[@]}"}; do
-      if [[ "$j" == "$norm" ]]; then
+    for prev in ${seen[@]+"${seen[@]}"}; do
+      if [[ "$prev" == "$norm" ]]; then
         dup=1
         break
       fi
