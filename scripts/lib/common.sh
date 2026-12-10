@@ -271,14 +271,19 @@ disable_auto_merge() {
 }
 
 # escalate REPO PR MESSAGE: hand a PR (and the issues it closes) to the owner.
-# An Agent App PR also gets agent-waiting, so the owner's next comment on it
-# resumes it through respond; other PRs (Renovate) get only ready-for-human.
+# An Agent App PR on an agent/* branch also gets agent-waiting, so the owner's
+# next comment on it resumes it through respond (which dispatches fix; the fix
+# gate refuses any other branch). Other PRs (Renovate, or an App PR on another
+# branch such as skills-sync) get only ready-for-human.
 escalate() {
-  local repo="$1" pr="$2" message="$3" issue author labels="$LABEL_HUMAN"
-  author="$(gh api "repos/$repo/pulls/$pr" --jq '.user.login' 2>/dev/null || true)"
+  local repo="$1" pr="$2" message="$3" issue info author head labels="$LABEL_HUMAN"
+  info="$(gh api "repos/$repo/pulls/$pr" --jq '[.user.login, .head.ref] | @tsv' 2>/dev/null || true)"
+  author="${info%%$'\t'*}"
+  head=""
+  [[ "$info" != *$'\t'* ]] || head="${info#*$'\t'}"
   if [[ -z "$author" ]]; then
     warn "could not read the author of #$pr; adding only $LABEL_HUMAN"
-  elif is_agent_bot "$author"; then
+  elif is_agent_bot "$author" && [[ "$head" == agent/* ]]; then
     labels="$LABEL_HUMAN,$LABEL_WAITING"
   fi
   gh pr edit "$pr" -R "$repo" --add-label "$labels" || warn "could not label PR #$pr"

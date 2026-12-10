@@ -1,0 +1,3 @@
+match: pr view 7 -R soodoh/example --json headRefName --jq *
+---
+{"headRefName": "agent/7-example"}

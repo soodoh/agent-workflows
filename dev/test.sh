@@ -405,6 +405,18 @@ t_escalate_unreadable_author_gets_only_ready_for_human() {
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
 }
 
+# #183: escalate adds agent-waiting only on an agent/* branch. The owner's reply
+# on an App PR with agent-waiting dispatches fix, which the gate refuses off
+# agent/*, so an App PR on another branch gets only ready-for-human.
+t_escalate_app_pr_off_an_agent_branch_gets_only_ready_for_human() {
+  fixtures review-head-off-agent review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
+}
+
 ## review rounds and BODY_FILE (scripts/review-result.sh, review_failures in scripts/lib/common.sh)
 
 # The PR has two commits with three failed or cancelled agent-review runs, but
@@ -437,6 +449,49 @@ t_review_changes_at_max_rounds_escalates() {
   expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review still requests changes after 2 fix rounds: Looks good'
   expect_no_call 'workflow run *'
+}
+
+# #183: fix only runs on agent/* branches, so a changes round below MAX_ROUNDS on
+# an agent PR whose head is another branch goes to the owner, not to a fix the
+# gate would refuse. The message names the branch.
+t_review_changes_on_a_non_agent_branch_escalates_instead_of_dispatching_fix() {
+  fixtures review-head-off-agent review-rounds-below-max review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
+  expect_call 'pr view 7 -R soodoh/example --json headRefName --jq *'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review requested changes on this PR, which is on skills-sync; fix only runs on agent/* branches: Looks good'
+  expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
+  expect_no_call 'workflow run *'
+}
+
+# The head branch is read only when it can change the outcome: not at MAX_ROUNDS
+# (escalates either way) and not for pass, human or error.
+t_review_head_branch_is_read_only_for_a_changes_round_below_max() {
+  fixtures review-rounds-at-max review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes MAX_ROUNDS=2
+  expect_status 0
+  expect_no_call 'pr view 7 -R soodoh/example --json headRefName*'
+}
+
+t_review_head_branch_is_not_read_for_a_human_verdict() {
+  fixtures review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_no_call 'pr view 7 -R soodoh/example --json headRefName*'
+}
+
+# If the head branch can't be read, warn and dispatch fix anyway; the gate still guards it.
+t_review_unreadable_head_branch_warns_and_dispatches_fix() {
+  fixtures review-head-unreadable review-dispatch-fix review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  expect_stderr '::warning::could not read the head branch of PR #7; dispatching fix without checking it is an agent/* branch'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr comment *'
 }
 
 # #54: only App failures titled "Changes requested by agent review" that
@@ -541,6 +596,22 @@ t_review_follow_ups_filed_when_changes_escalates() {
   expect_call_count 1 'issue create *'
   expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *- Filed: *'
   expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
+  expect_no_call 'workflow run *'
+}
+
+# A changes round below MAX_ROUNDS on a non-agent/* head escalates, so it is
+# terminal and files, as the escalation at MAX_ROUNDS does.
+t_review_follow_ups_filed_when_changes_escalates_off_an_agent_branch() {
+  write_review_files
+  printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
+  fixtures review-head-off-agent review-dispatch-fix review-follow-ups review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml "${follow_up_env[@]}"
+  expect_status 0
+  expect_call_count 1 'issue create *'
+  expect_call 'api -X PATCH repos/soodoh/example/issues/comments/1 --input - <<< *- Filed: *'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *skills-sync*'
   expect_no_call 'workflow run *'
 }
 
@@ -1044,6 +1115,12 @@ t_review_changes_at_max_on_ready_for_human_pr_turns_auto_merge_off_only() {
 t_review_changes_at_max_on_agent_waiting_pr_turns_auto_merge_off_only() {
   held_review_case changes review-held-waiting review-rounds-at-max
   expect_held_auto_merge_off changes agent-waiting
+}
+
+# An agent PR off agent/* would escalate on an unheld PR (see #183), so auto-merge goes off.
+t_review_changes_below_max_off_an_agent_branch_on_a_held_pr_turns_auto_merge_off_only() {
+  held_review_case changes review-held review-head-off-agent review-rounds-below-max
+  expect_held_auto_merge_off changes ready-for-human
 }
 
 # A KIND that is neither agent nor renovate escalates on an unheld PR too.
