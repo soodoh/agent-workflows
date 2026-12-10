@@ -126,7 +126,7 @@ For agent PRs, a `failure` dispatches `fix` unless the PR already has 2 earlier 
 - `changes`: a mechanical migration is needed. The failing check keeps the Renovate PR from merging, and `review-result.sh` files an `Upgrade <dep> to vN` issue (or `Upgrade: <PR title>` when the title isn't an `update <dep> to vN` one; labelled `enhancement` and `ready-for-agent`, so implement starts) with the PR URL and the findings, and links it in a PR comment. If the findings would make `is_spec` match (a `## Out of Scope` line inside a code fence, or an unclosed fence), the issue is labelled `ready-for-human` instead, with a note on top. The owner reads it, edits the body so `is_spec` no longer matches, and then relabels `ready-for-agent`; relabelling without the edit would start to-tickets, not implement. Implement bumps the dependency itself on an agent branch, and Renovate then closes its own PR. If an open issue already mentions the PR's URL, nothing new is filed, so a Renovate rebase doesn't file a second one.
 - `human`: a judgement call, unclear notes or anything suspicious. The PR gets `ready-for-human` as above.
 
-CI fix attempts are counted with marker comments (`<!-- agent:ci-fix -->`) that the App posts on the PR before each dispatch. After 2, the PR escalates the same way. A failure on a commit that is no longer the PR head is ignored.
+CI fix attempts are counted with marker comments (`<!-- agent:ci-fix -->`) that the App posts on the PR after each successful dispatch, so a failed dispatch uses up no attempt (the run fails with a warning; re-run it to retry). After 2, the PR escalates the same way. A failure on a commit that is no longer the PR head is ignored.
 
 ## Guard rules
 
