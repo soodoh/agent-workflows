@@ -16,8 +16,9 @@
 #   FILES      space-separated files to read (default prompts/*.md and
 #              .github/workflows/*.yml). A .yml or .yaml file contributes the
 #              `prompt:` of each step's `with:`; any other file is read whole.
-# Needs mikefarah's yq to read workflows. CI and dev/lint.sh install the version
-# pinned as YQ_VERSION in .github/workflows/ci.yml (checksum verified).
+# Needs mikefarah's yq to read workflows. dev/yq-path.sh finds the version pinned
+# as YQ_VERSION in .github/workflows/ci.yml, or installs it into a cache
+# directory (checksum verified), so no yq needs to be on PATH.
 # Prints one `<file>: <path>` line per violation and exits 1 if there are any.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -38,9 +39,14 @@ path_re='docs/agents/[A-Za-z0-9_.-]+\.md|\b(CODING_STANDARDS|GLOSSARY)\.md'
 
 nl=$'\n'
 violations=0
+yq=""
 for file in "${files[@]}"; do
   case "$file" in
-    *.yml | *.yaml) text="$(yq '.jobs[].steps[]?.with.prompt // ""' "$file")" ;;
+    *.yml | *.yaml)
+      # Found on first use, so a run over prompt text alone needs no yq.
+      [[ -n "$yq" ]] || yq="$(dev/yq-path.sh)"
+      text="$("$yq" '.jobs[].steps[]?.with.prompt // ""' "$file")"
+      ;;
     *) text="$(<"$file")" ;;
   esac
   while IFS= read -r sentence; do

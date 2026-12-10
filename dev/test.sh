@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Regression tests for the guard scripts, run offline against dev/stub-gh, and
-# the check of the repo's own prompt text (dev/check-prompt-paths.sh, needs yq).
+# the check of the repo's own prompt text (dev/check-prompt-paths.sh, which
+# installs a pinned yq into the cache on first use, via dev/yq-path.sh).
 #
 # Each case is a function named t_<name>. It runs in a subshell with a fresh
 # temp dir ($CASE_DIR) and gh log. A passing case prints `ok` and its name; a
@@ -38,6 +39,9 @@ else
   echo "dev/test.sh needs timeout or gtimeout (on macOS: brew install coreutils)" >&2
   exit 1
 fi
+# run sets HOME to the case's temp dir, so pass the real cache root through or
+# dev/yq-path.sh would download yq again in every case.
+CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 # Remove the current case's temp dir if the run is interrupted.
 trap '[[ -z "${CASE_DIR:-}" ]] || rm -rf "$CASE_DIR"' EXIT
 
@@ -49,13 +53,13 @@ fixtures() {
 }
 
 # run SCRIPT [NAME=VALUE...]: run SCRIPT with only these variables (plus PATH,
-# HOME, RUNNER_TEMP, GITHUB_STEP_SUMMARY and the stub's), with stdin from
+# HOME, XDG_CACHE_HOME, RUNNER_TEMP, GITHUB_STEP_SUMMARY and the stub's), with stdin from
 # /dev/null and a 60s timeout on the script run. Sets $status, and writes
 # $CASE_DIR/stdout and $CASE_DIR/stderr.
 run() {
   local script="$1"
   shift
-  env -i PATH="$CASE_DIR/bin:$PATH" HOME="$CASE_DIR" RUNNER_TEMP="$CASE_DIR/runner" \
+  env -i PATH="$CASE_DIR/bin:$PATH" HOME="$CASE_DIR" XDG_CACHE_HOME="$CACHE_HOME" RUNNER_TEMP="$CASE_DIR/runner" \
     GITHUB_STEP_SUMMARY="$CASE_DIR/summary" \
     STUB_GH_FIXTURES="${STUB_GH_FIXTURES:-}" STUB_GH_LOG="$CASE_DIR/gh.log" "$@" \
     "${timeout[@]}" "$ROOT/$script" </dev/null >"$CASE_DIR/stdout" 2>"$CASE_DIR/stderr"
