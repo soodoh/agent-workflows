@@ -1,7 +1,9 @@
 name: implement
 
 # Implement one ready-for-agent issue with /implement and open a PR, auto-merging
-# unless the caller turns that off (agent-workflows itself: the owner merges).
+# unless the caller turns that off (agent-workflows itself: the owner merges) or
+# the PR is held for the owner (ready-for-human or agent-waiting, or labels that
+# can't be read).
 
 on:
   workflow_call:
@@ -207,6 +209,26 @@ jobs:
           source "$AGENT_WORKFLOWS_DIR/scripts/lib/common.sh"
           pr="$(gh pr list -R "$REPO" --state open --head "$BRANCH" --json number --jq '.[0].number // empty')"
           if [[ -n "$pr" ]]; then
+            # A PR the owner holds (the session opened it and then asked a
+            # question on it, which labels it agent-waiting) must not merge:
+            # leave auto-merge off, even if the session turned it on itself. If
+            # the labels can't be read, hold it too: the owner can merge by hand.
+            hold="" unreadable=""
+            if labels="$(gh pr view "$pr" -R "$REPO" --json labels --jq '.labels[].name')"; then
+              hold="$(owner_hold "$labels")" || hold=""
+            else
+              unreadable=1
+              echo "::warning::Could not read the labels of #$pr; leaving auto-merge off"
+            fi
+            if [[ -n "$hold" || -n "$unreadable" ]]; then
+              disable_auto_merge "$REPO" "$pr"
+              if [[ -n "$unreadable" ]]; then
+                echo "Opened PR #$pr for issue #$NUMBER. Its labels could not be read, so auto-merge is off." >>"$GITHUB_STEP_SUMMARY"
+              else
+                echo "Opened PR #$pr for issue #$NUMBER. It is labelled $hold and waiting on the owner, so auto-merge is off." >>"$GITHUB_STEP_SUMMARY"
+              fi
+              exit 0
+            fi
             if [[ "$AUTO_MERGE" == "true" ]]; then
               gh pr merge "$pr" -R "$REPO" --auto --squash || echo "::warning::Could not enable auto-merge on #$pr. Is auto-merge allowed in the repo settings?"
             else

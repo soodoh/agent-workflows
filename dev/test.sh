@@ -126,6 +126,26 @@ expect_no_call() {
   if has_line "$CASE_DIR/gh.log" "$1"; then fail "unexpected gh call: $1"; fi
 }
 
+# expect_call_before FIRST SECOND: the first gh call matching FIRST is logged
+# before the first one matching SECOND (both must exist).
+expect_call_before() {
+  local line n=0 first=0 second=0 p1 p2
+  p1="$(glob "$1")"
+  p2="$(glob "$2")"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    # shellcheck disable=SC2053 # the right side is a glob on purpose
+    [[ "$first" == 0 && "$line" == $p1 ]] && first=$n
+    # shellcheck disable=SC2053
+    [[ "$second" == 0 && "$line" == $p2 ]] && second=$n
+  done <"$CASE_DIR/gh.log"
+  if [[ "$first" == 0 || "$second" == 0 ]]; then
+    fail "expect_call_before: both '$1' and '$2' must match a gh call"
+  elif ((first > second)); then
+    fail "gh call matching '$1' came after the one matching '$2'"
+  fi
+}
+
 # expect_call_count N PATTERN: exactly N gh calls match PATTERN.
 expect_call_count() {
   local want="$1" line pattern n=0
@@ -1591,19 +1611,64 @@ t_review_human_on_held_pr_warns_when_disable_auto_fails() {
   expect_stderr '::warning::could not turn off auto-merge on #7: GraphQL: Resource not accessible by integration (disablePullRequestAutoMerge)'
 }
 
-# A plain pass reads no labels: the comment and check run are posted.
-t_review_pass_on_ready_for_human_pr_posts_comment_and_check() {
-  held_review_case pass review-held review-no-protected-path
-  expect_no_call 'pr view *'
-  expect_no_call 'pr merge *'
-  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Approved by agent review"*'
+# A passing review on a held PR publishes `success`, but turns auto-merge off
+# first: once the required check is green, GitHub can merge between the calls.
+expect_held_pass_turns_auto_merge_off_first() {
+  expect_stderr "PR #7: auto-merge turned off before the approval, labelled $1 and waiting on the owner"
+  has_line "$CASE_DIR/summary" "PR #7: auto-merge turned off before the approval, labelled $1 and waiting on the owner" ||
+    fail "the hold is not in the step summary"
+  expect_call 'pr view 7 -R soodoh/example --json labels --jq *'
+  expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
+  expect_call 'pr merge 7 -R soodoh/example --disable-auto'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*"title": "Approved by agent review"*'
+  expect_call_before 'pr merge 7 -R soodoh/example --disable-auto' 'api -X POST repos/soodoh/example/check-runs *'
 }
 
-t_review_pass_on_agent_waiting_pr_posts_comment_and_check() {
+t_review_pass_on_ready_for_human_pr_turns_auto_merge_off_before_the_check() {
+  held_review_case pass review-held review-no-protected-path
+  expect_held_pass_turns_auto_merge_off_first ready-for-human
+}
+
+t_review_pass_on_agent_waiting_pr_turns_auto_merge_off_before_the_check() {
   held_review_case pass review-held-waiting review-no-protected-path
-  expect_no_call 'pr view *'
+  expect_held_pass_turns_auto_merge_off_first agent-waiting
+}
+
+# A held PR with auto-merge already off: nothing to disable, check still success.
+t_review_pass_on_held_pr_with_auto_merge_off_disables_nothing() {
+  held_review_case pass review-held escalate-auto-merge-off review-no-protected-path
+  expect_stderr 'auto-merge is not enabled on #7'
   expect_no_call 'pr merge *'
-  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Approved by agent review"*'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
+}
+
+# A failed --disable-auto warns, and the check is still published as success.
+t_review_pass_on_held_pr_warns_when_disable_auto_fails() {
+  held_review_case pass review-held escalate-disable-auto-fails review-no-protected-path
+  expect_stderr '::warning::could not turn off auto-merge on #7: GraphQL: Resource not accessible by integration (disablePullRequestAutoMerge)'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
+}
+
+# An unheld pass reads the labels and leaves auto-merge alone.
+t_review_pass_on_an_unheld_pr_leaves_auto_merge_on() {
+  fixtures review-no-protected-path review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=pass
+  expect_status 0
+  expect_call 'pr view 7 -R soodoh/example --json labels --jq *'
+  expect_no_call 'pr view 7 -R soodoh/example --json autoMergeRequest*'
+  expect_no_call 'pr merge *'
+  expect_no_call 'workflow run *'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
+}
+
+# If the labels can't be read on a pass, warn and publish as before.
+t_review_pass_warns_when_the_labels_cannot_be_read() {
+  fixtures review-labels-unreadable review-no-protected-path review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=pass
+  expect_status 0
+  expect_stderr '::warning::could not read the labels of PR #7; not checking whether the owner holds it'
+  expect_no_call 'pr merge *'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
 }
 
 # If the labels can't be read, the verdict is already published: warn, then
@@ -1616,15 +1681,94 @@ t_review_unreadable_labels_warns_and_dispatches_fix() {
   expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
 }
 
-t_review_pass_and_error_do_not_read_labels() {
-  fixtures review-no-protected-path review-result
-  run scripts/review-result.sh "${review_env[@]}" VERDICT=pass
-  expect_status 0
-  expect_no_call 'pr view *'
+t_review_error_does_not_read_labels() {
   fixtures review-result
   run scripts/review-result.sh "${review_env[@]}" VERDICT=error
   expect_status 0
   expect_no_call 'pr view *'
+}
+
+## .github/workflows/implement.yml: the "Check the PR and auto-merge" step
+# implement_step [NAME=VALUE...]: extract the step's script with yq and run it
+# as Actions does (bash -eo pipefail), with PR 7 open on the branch. The step
+# sources scripts/lib/common.sh through AGENT_WORKFLOWS_DIR.
+implement_step() {
+  local yq
+  yq="$("$ROOT/dev/yq-path.sh")" || { fail "no yq"; return; }
+  {
+    printf '#!/usr/bin/env bash\nset -eo pipefail\n'
+    "$yq" '.jobs.check-pr.steps[] | select(.name == "Check the PR and auto-merge") | .run' \
+      "$ROOT/.github/workflows/implement.yml"
+  } >"$CASE_DIR/step.sh"
+  [[ "$(wc -l <"$CASE_DIR/step.sh")" -gt 5 ]] || fail "the step's script was not found"
+  chmod +x "$CASE_DIR/step.sh"
+  env -i PATH="$CASE_DIR/bin:$PATH" HOME="$CASE_DIR" XDG_CACHE_HOME="$CACHE_HOME" RUNNER_TEMP="$CASE_DIR/runner" \
+    GITHUB_STEP_SUMMARY="$CASE_DIR/summary" AGENT_WORKFLOWS_DIR="$ROOT" \
+    STUB_GH_FIXTURES="${STUB_GH_FIXTURES:-}" STUB_GH_LOG="$CASE_DIR/gh.log" \
+    REPO=soodoh/example NUMBER=7 BRANCH=agent/7-example CLAUDE_OUTCOME=success AUTO_MERGE=true \
+    RUN_URL=https://github.com/soodoh/example/actions/runs/1 "$@" \
+    "${timeout[@]}" "$CASE_DIR/step.sh" </dev/null >"$CASE_DIR/stdout" 2>"$CASE_DIR/stderr"
+  status=$?
+}
+
+t_implement_step_turns_on_auto_merge_on_an_unheld_pr() {
+  fixtures implement-pr review-result
+  implement_step
+  expect_status 0
+  expect_call 'pr view 7 -R soodoh/example --json labels --jq *'
+  expect_call 'pr merge 7 -R soodoh/example --auto --squash'
+  expect_no_call 'pr merge 7 -R soodoh/example --disable-auto'
+  has_line "$CASE_DIR/summary" 'Opened PR #7 for issue #7.' || fail "no summary line"
+}
+
+t_implement_step_leaves_auto_merge_off_on_an_agent_waiting_pr() {
+  fixtures review-held-waiting implement-pr review-result
+  implement_step
+  expect_status 0
+  expect_no_call 'pr merge 7 -R soodoh/example --auto*'
+  expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
+  expect_call 'pr merge 7 -R soodoh/example --disable-auto'
+  has_line "$CASE_DIR/summary" 'Opened PR #7 for issue #7. It is labelled agent-waiting and waiting on the owner, so auto-merge is off.' ||
+    fail "the hold is not in the step summary"
+}
+
+t_implement_step_leaves_auto_merge_off_on_a_ready_for_human_pr() {
+  fixtures review-held implement-pr review-result
+  implement_step
+  expect_status 0
+  expect_no_call 'pr merge 7 -R soodoh/example --auto*'
+  expect_call 'pr merge 7 -R soodoh/example --disable-auto'
+  has_line "$CASE_DIR/summary" 'Opened PR #7 for issue #7. It is labelled ready-for-human and waiting on the owner, so auto-merge is off.' ||
+    fail "the hold is not in the step summary"
+}
+
+# A held PR whose auto-merge is already off: nothing to disable.
+t_implement_step_on_a_held_pr_with_auto_merge_off_disables_nothing() {
+  fixtures review-held-waiting escalate-auto-merge-off implement-pr review-result
+  implement_step
+  expect_status 0
+  expect_no_call 'pr merge *'
+}
+
+# auto-merge: false on an unheld PR: unchanged, auto-merge is turned off.
+t_implement_step_with_auto_merge_false_turns_auto_merge_off_on_an_unheld_pr() {
+  fixtures implement-pr review-result
+  implement_step AUTO_MERGE=false
+  expect_status 0
+  expect_no_call 'pr merge 7 -R soodoh/example --auto*'
+  expect_call 'pr merge 7 -R soodoh/example --disable-auto'
+}
+
+# Labels that can't be read: don't turn auto-merge on, and turn it off.
+t_implement_step_leaves_auto_merge_off_when_the_labels_cannot_be_read() {
+  fixtures review-labels-unreadable implement-pr review-result
+  implement_step
+  expect_status 0
+  expect_output '::warning::Could not read the labels of #7; leaving auto-merge off'
+  expect_no_call 'pr merge 7 -R soodoh/example --auto*'
+  expect_call 'pr merge 7 -R soodoh/example --disable-auto'
+  has_line "$CASE_DIR/summary" 'Opened PR #7 for issue #7. Its labels could not be read, so auto-merge is off.' ||
+    fail "the unreadable labels are not in the step summary"
 }
 
 # gate.sh pr-fix: a PR the owner holds is fixed only for reason=owner.

@@ -1,0 +1,3 @@
+match: pr list -R soodoh/example --state open --head agent/7-example --json number --jq *
+---
+[{"number": 7}]

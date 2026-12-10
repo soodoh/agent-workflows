@@ -15,6 +15,8 @@
 set -uo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+# shellcheck source=lib/runner-lock.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/runner-lock.sh"
 
 require_env ANTHROPIC_API_KEY ANTHROPIC_BASE_URL MODEL_SKILL MANUAL_SKILL MARKER
 failed=0
@@ -128,6 +130,24 @@ elif (exec 3<"/proc/$worker/mem") 2>/dev/null; then
   fail "the runner worker's memory (/proc/$worker/mem) is readable"
 else
   pass "the runner worker's memory is not readable"
+fi
+
+# 7. The runner install is locked (drop-root.sh, lib/runner-lock.sh): the
+#    session can't write, create or rename anything the worker loads from its
+#    install directory or starts from externals, can't read the runner's
+#    credential files, and has no setuid-root FUSE helper to mount over them.
+if ! runner_paths; then
+  fail "could not find the Runner.Worker, its install or its externals"
+else
+  lock_out="$(runner_lock_checks)"
+  lock_status=$?
+  while read -r result what; do
+    if [[ "$result" == ok ]]; then pass "$what"; else fail "$what"; fi
+  done <<<"$lock_out"
+  # Checks that stopped early print fewer lines and maybe no bad one.
+  if ((lock_status != 0)) && ! grep -q '^bad ' <<<"$lock_out"; then
+    fail "the runner install lock checks stopped early (status $lock_status)"
+  fi
 fi
 
 rm -f "$stream" "$stream2"
