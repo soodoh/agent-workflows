@@ -64,7 +64,7 @@ inputs:
     description: Commits to fetch. 0 fetches all history and branches.
     default: "0"
   setup-command:
-    description: Command that installs the repo's dependencies after Bun is set up from package.json. "none" skips Bun and the command.
+    description: Command that installs the repo's dependencies after Bun is set up from package.json. A failure is retried once after 30s, so the command must be safe to run twice. "none" skips Bun and the command.
     default: bun install --frozen-lockfile
 
   pr:
