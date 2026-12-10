@@ -64,7 +64,7 @@ inputs:
     description: Commits to fetch. 0 fetches all history and branches.
     default: "0"
   setup-command:
-    description: Command that installs the repo's dependencies after Bun is set up from package.json. "none" skips Bun and the command.
+    description: Command that installs the repo's dependencies after Bun is set up from package.json. A failure is retried once after 30s, so the command must be safe to run twice. "none" skips Bun and the command.
     default: bun install --frozen-lockfile
 
   pr:
@@ -341,5 +341,14 @@ runs:
         SETUP_COMMAND: ${{ inputs.setup-command }}
         BUN_PATH: ${{ steps.setup-bun.outputs.bun-path }}
       run: |
-        bash -euo pipefail -c "$SETUP_COMMAND"
+        # One retry after a pause: a mirror or registry blip (apt, npm) shouldn't
+        # fail the whole job. A second failure fails the step. bun-path is
+        # written only after an install succeeds.
+        rc=0
+        bash -euo pipefail -c "$SETUP_COMMAND" || rc=$?
+        if [ "$rc" -ne 0 ]; then
+          echo "::warning title=Setup command failed::The setup command exited $rc; retrying once in 30s."
+          sleep 30
+          bash -euo pipefail -c "$SETUP_COMMAND"
+        fi
         echo "bun-path=$BUN_PATH" >>"$GITHUB_OUTPUT"

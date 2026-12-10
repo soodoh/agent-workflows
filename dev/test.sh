@@ -702,6 +702,53 @@ t_find_conflicts_dry_run_logs_the_unresolved_count() {
   expect_no_call 'pr comment *'
 }
 
+## scripts/report-setup-failure.sh (#139)
+
+setup_env=(REPO=soodoh/example NUMBER=7 RUN_URL=https://example.test/run/2)
+
+t_setup_failure_implement_comments_on_the_first_failure() {
+  fixtures setup-failure-fresh setup-failure-write
+  run scripts/report-setup-failure.sh "${setup_env[@]}" KIND=implement
+  expect_status 0
+  expect_call_count 1 'issue comment 7 -R soodoh/example --body @soodoh agent setup failed before the session started, so no code was written: https://example.test/run/2. *\n<!-- agent:setup-failure -->'
+  expect_no_call 'pr comment *'
+}
+
+t_setup_failure_fix_names_the_redispatch() {
+  fixtures setup-failure-fresh setup-failure-write
+  run scripts/report-setup-failure.sh "${setup_env[@]}" KIND=fix REASON=review
+  expect_status 0
+  expect_call_count 1 'pr comment 7 -R soodoh/example --body @soodoh agent setup failed before the fix session started, so nothing was pushed: https://example.test/run/2. *gh workflow run agents.yml --ref main -f task=fix -f number=7 -f reason=review*\n<!-- agent:setup-failure -->'
+  expect_no_call 'issue comment *'
+}
+
+# The latest agent comment is already a setup-failure comment: a human's
+# comment, or a person quoting the marker, doesn't end the streak.
+t_setup_failure_stays_quiet_during_a_streak() {
+  fixtures setup-failure-streak setup-failure-write
+  run scripts/report-setup-failure.sh "${setup_env[@]}" KIND=implement
+  expect_status 0
+  expect_stderr '::notice::#7 already has an unanswered setup-failure comment; not pinging again'
+  expect_no_call 'issue comment *'
+  expect_no_call 'pr comment *'
+}
+
+# A later agent comment (the run notes of a run that got through setup) ends the streak.
+t_setup_failure_pings_again_after_the_streak_resets() {
+  fixtures setup-failure-reset setup-failure-write
+  run scripts/report-setup-failure.sh "${setup_env[@]}" KIND=fix REASON=ci
+  expect_status 0
+  expect_call_count 1 'pr comment 7 -R soodoh/example --body @soodoh agent setup failed before the fix session started*'
+}
+
+t_setup_failure_comments_when_the_comments_cannot_be_read() {
+  fixtures setup-failure-unreadable setup-failure-write
+  run scripts/report-setup-failure.sh "${setup_env[@]}" KIND=implement
+  expect_status 0
+  expect_stderr '::warning::could not read the comments on #7; posting the setup-failure comment anyway'
+  expect_call_count 1 'issue comment 7 -R soodoh/example --body @soodoh agent setup failed*'
+}
+
 if (($#)); then
   cases=("$@")
 else
