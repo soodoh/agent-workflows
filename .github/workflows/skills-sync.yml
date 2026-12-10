@@ -140,13 +140,22 @@ jobs:
           remote_id() { g fetch -q --depth=1 origin "$1" 2>/dev/null && update_id FETCH_HEAD; }
           mine="$(update_id HEAD)"
 
-          pr="$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
+          # Only the App's own same-repo sync PRs count: `--head` matches the
+          # branch name alone, so a fork PR from a branch with the same name
+          # would otherwise be edited, or block or suppress the update.
+          sync_prs() {
+            gh pr list --head "$BRANCH" --base main --app "$SLUG" --limit 100 "$@"
+          }
+          pr="$(sync_prs --state open --json number,isCrossRepository \
+            --jq '[.[] | select(.isCrossRepository == false)][0].number // empty')"
           if [[ -z "$pr" ]]; then
             # Don't reopen an update the owner closed unmerged, or recreate its
             # deleted branch; a new upstream change opens a new PR.
-            # refs/pull/<n>/head outlives a deleted branch.
-            for n in $(gh pr list --head "$BRANCH" --base main --state closed --json number,mergedAt \
-              --jq '.[] | select(.mergedAt == null) | .number'); do
+            # refs/pull/<n>/head outlives a deleted branch. Assigned first so a
+            # gh failure stops the job instead of pushing.
+            closed="$(sync_prs --state closed --json number,mergedAt,isCrossRepository \
+              --jq '.[] | select(.mergedAt == null and .isCrossRepository == false) | .number')"
+            for n in $closed; do
               if [[ "$(remote_id "refs/pull/$n/head")" == "$mine" ]]; then
                 echo "PR #$n with this update was closed without merging; not reopening it." >>"$GITHUB_STEP_SUMMARY"
                 exit 0
@@ -177,8 +186,12 @@ jobs:
 
           if [[ -n "$pr" ]]; then
             # Keep the open PR's body in step with the update it now holds.
-            [[ "$pushed" == false ]] || gh pr edit "$pr" --body-file "$body" >/dev/null
-            echo "Updated PR #$pr." >>"$GITHUB_STEP_SUMMARY"
+            if [[ "$pushed" == true ]]; then
+              gh pr edit "$pr" --body-file "$body" >/dev/null
+              echo "Updated PR #$pr." >>"$GITHUB_STEP_SUMMARY"
+            else
+              echo "PR #$pr is already up to date." >>"$GITHUB_STEP_SUMMARY"
+            fi
             exit 0
           fi
           gh pr create --base main --head "$BRANCH" \
