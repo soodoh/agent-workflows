@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Revoke an installation token (DELETE /installation/token). Runs as the last
 # step of a session job (in smoke, just before the check that the token is
-# revoked) and holds only the token, never the App private key.
+# revoked) and of the post-session jobs that mint their own token (implement's
+# check-pr, fix's escalate-conflict and rereview-owner), and holds only the
+# token, never the App private key.
 # A token that is already revoked or expired (HTTP 401) counts as done. Other
 # failures only warn, because the token expires within the hour anyway and a
 # failed teardown must not change the job's result.
