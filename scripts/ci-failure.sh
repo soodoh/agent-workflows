@@ -3,7 +3,8 @@
 # MAX_ATTEMPTS times per PR, then hand the PR to the owner.
 #
 # Attempts are tracked as marker comments (<!-- agent:ci-fix -->) that the
-# Agent App posts on the PR, so the count survives re-runs and is visible.
+# Agent App posts on the PR after each successful dispatch, so the count
+# survives re-runs and is visible.
 # A PR labelled ready-for-human or agent-waiting is skipped (action=skip).
 #
 # Environment:
@@ -60,9 +61,15 @@ if ((attempts >= MAX_ATTEMPTS)); then
   escalate "$REPO" "$pr" "CI still fails after $attempts automatic fix attempts (latest: ${RUN_URL:-$HEAD_SHA})."
   out action escalate
 else
+  # Record the attempt only once the dispatch has succeeded: a failed dispatch
+  # must not use up one of the PR's attempts. Re-running this run retries.
+  if ! dispatch "$REPO" fix "$pr" ci; then
+    warn "dispatching a fix for PR #$pr failed; no attempt was recorded"
+    summary "Dispatching a fix for PR #$pr failed. No attempt was recorded; re-run this run to retry."
+    exit 1
+  fi
   gh pr comment "$pr" -R "$REPO" --body "$CI_FIX_MARKER
-CI failed on $HEAD_SHA (${RUN_URL:-no run URL}). Dispatching a fix, attempt $((attempts + 1)) of $MAX_ATTEMPTS." >/dev/null
-  dispatch "$REPO" fix "$pr" ci
+CI failed on $HEAD_SHA (${RUN_URL:-no run URL}). Dispatched a fix, attempt $((attempts + 1)) of $MAX_ATTEMPTS." >/dev/null
   out action fix
 fi
 out pr "$pr"

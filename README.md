@@ -120,7 +120,7 @@ A PR that changes `.github/` never passes on its own: the publish job turns a pa
 
 For agent PRs, a `failure` dispatches `fix` unless the PR already has 2 earlier `agent-review` failures from the App (counted across the PR's commits), in which case the PR and the issues it closes get `ready-for-human` and auto-merge is turned off. Renovate PRs are reviewed the same way: non-major updates with no breaking-change notes pass; majors and anything doubtful fail with `ready-for-human`. Renovate PRs never get `fix`.
 
-CI fix attempts are counted with marker comments (`<!-- agent:ci-fix -->`) that the App posts on the PR before each dispatch. After 2, the PR escalates the same way. A failure on a commit that is no longer the PR head is ignored.
+CI fix attempts are counted with marker comments (`<!-- agent:ci-fix -->`) that the App posts on the PR after each successful dispatch, so a failed dispatch uses up no attempt (the run fails with a warning; re-run it to retry). After 2, the PR escalates the same way. A failure on a commit that is no longer the PR head is ignored.
 
 ## Guard rules
 
