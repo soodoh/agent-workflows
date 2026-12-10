@@ -421,6 +421,16 @@ t_escalate_app_pr_off_an_agent_branch_gets_only_ready_for_human() {
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
 }
 
+# #72, #217: the same holds for an agent/* branch with no issue number.
+t_escalate_app_pr_on_a_non_issue_agent_branch_gets_only_ready_for_human() {
+  fixtures review-head-non-issue-agent review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
+}
+
 ## review rounds and BODY_FILE (scripts/review-result.sh, review_failures in scripts/lib/common.sh)
 
 # The PR has two commits with three failed or cancelled agent-review runs, but
