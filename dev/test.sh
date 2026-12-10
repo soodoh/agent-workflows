@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Regression tests for the guard scripts, run offline against dev/stub-gh.
+# Regression tests for the guard scripts, run offline against dev/stub-gh, and
+# the check of the repo's own prompt text (dev/check-prompt-paths.sh, needs yq).
 #
 # Each case is a function named t_<name>. It runs in a subshell with a fresh
 # temp dir ($CASE_DIR) and gh log. A passing case prints `ok` and its name; a
@@ -568,7 +569,7 @@ t_find_conflicts_dry_run_logs_the_unresolved_count() {
 # argument, written to $CASE_DIR/p.md, with the real allowlist.
 prompt_paths() {
   printf '%s\n' "$@" >"$CASE_DIR/p.md"
-  run dev/check-prompt-paths.sh ALLOWLIST=dev/consumer-paths.txt FILES="$CASE_DIR/p.md"
+  run dev/check-prompt-paths.sh FILES="$CASE_DIR/p.md"
 }
 
 # expect_violations N: stdout holds exactly N violation lines.
@@ -579,6 +580,25 @@ expect_violations() {
 t_prompt_paths_pass_on_main_prompts() {
   run dev/check-prompt-paths.sh
   expect_status 0
+  expect_violations 0
+}
+
+# With nothing allowed, the real tree's known mentions are reported, so the case
+# above can't pass by scanning nothing (for example if yq returned no prompts).
+t_prompt_paths_scan_real_prompts() {
+  : >"$CASE_DIR/empty.txt"
+  run dev/check-prompt-paths.sh ALLOWLIST="$CASE_DIR/empty.txt"
+  expect_status 1
+  expect_output '.github/workflows/triage.yml: docs/agents/issue-tracker.md'
+  expect_output '.github/workflows/to-tickets.yml: docs/agents/issue-tracker.md'
+  expect_output '.github/workflows/retro.yml: CODING_STANDARDS.md'
+}
+
+t_prompt_paths_missing_allowlist_is_an_error() {
+  printf 'See GLOSSARY.md.\n' >"$CASE_DIR/p.md"
+  run dev/check-prompt-paths.sh ALLOWLIST="$CASE_DIR/nope.txt" FILES="$CASE_DIR/p.md"
+  expect_status 2
+  expect_stderr '*allowlist*missing*'
 }
 
 t_prompt_paths_flag_path_not_in_allowlist() {
@@ -603,14 +623,14 @@ jobs:
             Follow docs/agents/issue-tracker.md.
             Then read docs/agents/workflow.md.
 YAML
-  run dev/check-prompt-paths.sh ALLOWLIST=dev/consumer-paths.txt FILES="$CASE_DIR/w.yml"
+  run dev/check-prompt-paths.sh FILES="$CASE_DIR/w.yml"
   expect_status 1
   expect_output "$CASE_DIR/w.yml: docs/agents/workflow.md"
   expect_violations 1
 }
 
-t_prompt_paths_flag_root_files() {
-  prompt_paths 'See GLOSSARY.md and CODING_STANDARDS.md.' 'Also see docs/GLOSSARY.md and docs/agents/other.md.'
+t_prompt_paths_accept_root_files_flag_other_docs_agents() {
+  prompt_paths 'See GLOSSARY.md and CODING_STANDARDS.md.' 'Also see docs/agents/other.md.'
   expect_status 1
   expect_output "$CASE_DIR/p.md: docs/agents/other.md"
   expect_violations 1

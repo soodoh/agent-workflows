@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run the CI checks locally: shellcheck, a check that the scripts are committed
 # executable, actionlint and zizmor, at the versions pinned in
-# .github/workflows/ci.yml, then the dev/test.sh regression tests.
+# .github/workflows/ci.yml, then the dev/test.sh regression tests (its
+# prompt-path check needs mikefarah's yq).
 # Installs actionlint into a cache directory (checksum verified) when the right
 # version isn't on PATH; zizmor runs through pipx or uvx. Pass GH_TOKEN to enable
 # zizmor's online audits.

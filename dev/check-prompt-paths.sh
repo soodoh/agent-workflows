@@ -10,13 +10,15 @@
 # with its source). Sentences end at . ! or ? followed by whitespace, and at a
 # line break.
 #
-# Inputs (environment):
+# Environment:
 #   ALLOWLIST  one repo-relative path per line, # starts a comment
 #              (default dev/consumer-paths.txt)
 #   FILES      space-separated files to read (default prompts/*.md and
 #              .github/workflows/*.yml). A .yml or .yaml file contributes the
 #              `prompt:` of each step's `with:`; any other file is read whole.
-# Needs mikefarah's yq (preinstalled on GitHub's ubuntu runners) to read workflows.
+# Needs mikefarah's yq to read workflows. It is in the ubuntu-24.04 runner image
+# (yq 4.54.3 in the software list at
+# https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md).
 # Prints one `<file>: <path>` line per violation and exits 1 if there are any.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -28,6 +30,10 @@ else
   files=(prompts/*.md .github/workflows/*.yml)
 fi
 
+if [[ ! -r "$allowlist" ]]; then
+  echo "check-prompt-paths: allowlist $allowlist is missing or unreadable" >&2
+  exit 2
+fi
 allowed="$(sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$allowlist" | grep -v '^$' || true)"
 path_re='docs/agents/[A-Za-z0-9_.-]+\.md|\b(CODING_STANDARDS|GLOSSARY)\.md'
 
