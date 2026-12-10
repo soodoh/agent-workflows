@@ -6,10 +6,6 @@
 # travel through files and quoted variables: never eval them or put them in a
 # command string.
 
-# Most issues created per review; the rest stay in the review comment. Matches
-# with open issues create nothing, so they don't count.
-MAX_FOLLOW_UPS="${MAX_FOLLOW_UPS:-5}"
-
 # normalize_title TITLE: trimmed, single line, lowercase (the de-duplication key).
 normalize_title() {
   local t="${1//$'\n'/ }"
@@ -25,9 +21,15 @@ normalize_title() {
 # Prints one line per follow-up that was filed or matched an open issue:
 #   filed <url> | existing <url>
 # With DRY_RUN=1 it creates nothing and prints `would-file <title>` instead.
+# At most 5 issues are created per review (a fixed bound on what a runaway or
+# prompt-injected review can do, so it is not configurable); the rest stay in
+# the review comment. Matches with open issues create nothing, so they don't
+# count. A title that repeats an earlier one in the same review is skipped
+# without a line.
 # Every failure warns and moves on; it always returns 0.
 file_follow_ups() {
   local repo="$1" pr="$2" sha="$3" source_url="$4" file="$5"
+  local max=5
   [[ -s "$file" ]] || return 0
   if ! jq -e 'type == "array"' "$file" >/dev/null 2>&1; then
     warn "follow-ups are not a JSON array; not filing them"
@@ -44,7 +46,11 @@ file_follow_ups() {
     return 0
   fi
 
-  local seen="" i title norm body url created=0 capped=0
+  # Normalized titles already handled in this review. The keys are model output,
+  # so they are only ever used as quoted array subscripts, and the "k:" prefix
+  # keeps a title like "@" from meaning "all elements".
+  local -A seen=()
+  local i title norm body url created=0
   for ((i = 0; i < count; i++)); do
     title="$(jq -r --argjson i "$i" '.[$i] | if (.title | type) == "string" then .title else "" end' "$file")"
     body="$(jq -r --argjson i "$i" '.[$i] | if (.body | type) == "string" then .body else "" end' "$file")"
@@ -59,28 +65,26 @@ file_follow_ups() {
       continue
     fi
 
-    # Same title earlier in this review, or already open in the repo.
-    url="$(awk -F '\t' -v k="$norm" '$1 == k { print $2; exit }' <<<"$seen")"
-    if [[ -z "$url" ]]; then
-      url="$(jq -r --arg t "$norm" \
-        'map(select((.title | gsub("^\\s+|\\s+$"; "") | ascii_downcase) == $t)) | (.[0].url // empty)' \
-        <<<"$open_issues")"
-    fi
+    # Same title earlier in this review: it is already listed.
+    [[ -z "${seen["k:$norm"]-}" ]] || continue
+    seen["k:$norm"]=1
+
+    # Already open in the repo.
+    url="$(jq -r --arg t "$norm" \
+      'map(select((.title | gsub("^\\s+|\\s+$"; "") | ascii_downcase) == $t)) | (.[0].url // empty)' \
+      <<<"$open_issues")"
     if [[ -n "$url" ]]; then
-      seen+="$norm"$'\t'"$url"$'\n'
-      if [[ "$url" == "(dry run)" ]]; then printf 'would-skip %s (same title as an earlier follow-up)\n' "$title"; else printf 'existing %s\n' "$url"; fi
+      printf 'existing %s\n' "$url"
       continue
     fi
 
-    if ((created >= MAX_FOLLOW_UPS)); then
-      ((capped)) || warn "more than $MAX_FOLLOW_UPS new follow-ups; leaving the rest in the review comment"
-      capped=1
+    if ((created >= max)); then
+      warn "not filed (cap of $max reached; left in the review comment): $title"
       continue
     fi
     created=$((created + 1))
 
     if [[ "${DRY_RUN:-}" == "1" ]]; then
-      seen+="$norm"$'\t'"(dry run)"$'\n'
       printf 'would-file %s\n' "$title"
       continue
     fi
@@ -92,7 +96,6 @@ file_follow_ups() {
     } >"$issue_body"
     if url="$(gh issue create -R "$repo" --label "$LABEL_TRIAGE" --title "$title" --body-file "$issue_body")"; then
       url="${url##*$'\n'}"
-      seen+="$norm"$'\t'"$url"$'\n'
       printf 'filed %s\n' "$url"
     else
       warn "could not file follow-up $((i + 1)); it stays in the review comment"

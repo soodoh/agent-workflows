@@ -20,7 +20,9 @@
 #   FOLLOW_UPS_FILE      JSON array of {title, body}: pre-existing bugs and deferred
 #                        work from the review (optional; empty or unset files nothing).
 #                        Agent PRs only: each becomes a needs-triage issue, linked
-#                        from the review comment. See lib/follow-ups.sh.
+#                        from the review comment. Filed only on a terminal review:
+#                        pass, human, or changes that escalates instead of dispatching
+#                        fix. See lib/follow-ups.sh.
 #   GH_TOKEN             Agent App token: pull_requests, issues, checks and actions write
 set -euo pipefail
 # shellcheck source=lib/common.sh
@@ -120,12 +122,21 @@ fi
 
 # File the review's follow-ups before the check run, so they exist before an
 # approval can merge the PR. Nothing here may stop the check run or change the
-# verdict, so every failure only warns.
+# verdict, so every failure only warns. Only a terminal review files them: a
+# changes round that dispatches fix leaves them in the comment, and the review
+# of the fixed head lists them again.
+terminal=0
+case "$VERDICT" in
+  pass | human) terminal=1 ;;
+  changes) if [[ "$KIND" != "agent" ]] || ((prior >= MAX_ROUNDS)); then terminal=1; fi ;;
+esac
 if [[ -n "${FOLLOW_UPS_FILE:-}" && -s "$FOLLOW_UPS_FILE" ]]; then
   if [[ "$KIND" != "agent" ]]; then
     # Issues filed here are authored by the App, which triage trusts. A
     # Renovate review reads upstream release notes, which are untrusted.
     notice "ignoring review follow-ups on a $KIND PR; only agent PRs file issues"
+  elif ((!terminal)); then
+    notice "not filing review follow-ups on a $VERDICT round that dispatches fix; they stay in the review comment"
   else
     filed="$(file_follow_ups "$REPO" "$PR" "$HEAD_SHA" "${comment_url:-https://github.com/$REPO/pull/$PR}" "$FOLLOW_UPS_FILE")" ||
       warn "filing follow-ups failed"
