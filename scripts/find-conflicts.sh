@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Find open agent PRs on agent/<issue-number>-<slug> branches that conflict
-# with their base and dispatch fix with reason=conflict, once per head commit and until MAX_ATTEMPTS rebase attempts
-# have not resolved the conflict, then hand the PR to the owner. A PR branched
+# with their base and dispatch fix with reason=conflict, once per head commit
+# and until MAX_ATTEMPTS rebase attempts have not resolved the conflict, then
+# hand the PR to the owner. A PR branched
 # before a sibling merged can otherwise sit with auto-merge on and no CI, never
 # merging.
 #
