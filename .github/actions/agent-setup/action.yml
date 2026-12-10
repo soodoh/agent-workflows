@@ -67,6 +67,10 @@ inputs:
     description: Command that installs the repo's dependencies after Bun is set up from package.json. "none" skips Bun and the command.
     default: bun install --frozen-lockfile
 
+  block-stale-push:
+    description: Add a PreToolUse hook that blocks git push while origin/main has commits HEAD lacks (scripts/block-stale-push.sh). Only implement sets it.
+    default: "false"
+
 outputs:
   token:
     description: The scoped installation token.
@@ -221,6 +225,8 @@ runs:
 
     - name: Write Claude Code managed settings
       shell: bash
+      env:
+        BLOCK_STALE_PUSH: ${{ inputs.block-stale-push }}
       run: |
         # Only these models can be selected, by flag, setting, alias or subagent.
         # A -p session ends when the model stops, and background commands and
@@ -244,6 +250,14 @@ runs:
           }
         }
         EOF
+        # Implement sessions also get a hook that blocks `git push` while origin/main
+        # is not an ancestor of HEAD.
+        if [[ "$BLOCK_STALE_PUSH" == "true" ]]; then
+          hook="$(cd "$GITHUB_ACTION_PATH/../../.." && pwd)/scripts/block-stale-push.sh"
+          jq --arg cmd "$hook" '.hooks.PreToolUse = [{matcher: "Bash", hooks: [{type: "command", command: $cmd}]}]' \
+            /etc/claude-code/managed-settings.json | sudo tee /etc/claude-code/managed-settings.json.new >/dev/null
+          sudo mv /etc/claude-code/managed-settings.json.new /etc/claude-code/managed-settings.json
+        fi
         jq . /etc/claude-code/managed-settings.json >/dev/null
 
     - name: Export the Claude Code environment
