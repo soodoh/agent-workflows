@@ -1,0 +1,1 @@
+match: issue edit 12 -R soodoh/example --add-label ready-for-human --remove-label ready-for-agent

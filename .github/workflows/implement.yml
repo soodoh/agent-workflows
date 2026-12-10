@@ -123,8 +123,10 @@ jobs:
             You are on the branch `${{ needs.gate.outputs.branch }}`, created from main. Work only on this branch.
             ${{ inputs.reason == 'owner-replied' && 'The owner replied to your earlier question on the issue. Read the latest comments and your handoff note, then continue from there.' || '' }}
 
+            Before the final full test suite run at the end of `/implement`, run `git fetch origin main`. If main has moved, rebase onto `origin/main` and resolve conflicts (follow the repo's AGENTS.md for anything numbered, such as migrations), so that one full run covers the base you will push on.
+
             When the work is committed and reviewed:
-            1. Run `git fetch origin main`. If main has moved, rebase onto `origin/main`, resolve conflicts (follow the repo's AGENTS.md for anything numbered, such as migrations) and run the checks again. Then push: `git push origin HEAD`.
+            1. Run `git fetch origin main`. If main has moved, rebase onto `origin/main`, resolve conflicts (follow the repo's AGENTS.md for anything numbered, such as migrations) and run the checks again. Then push with `git push origin HEAD` in a Bash call of its own, after the rebase and checks.
             2. Open a PR against main with `gh pr create`. Use a Conventional Commit title and put `Closes #${{ needs.gate.outputs.number }}` in the body. If the agent brief has a **Decision** heading, copy that decision and its evidence into the body, so the owner can review it after merge.
             3. ${{ inputs.auto-merge && 'Turn on auto-merge: `gh pr merge --auto --squash`.' || 'Leave the PR for the owner to merge or close: do not turn on auto-merge.' }}
             4. Don't close the issue yourself; the PR closes it when it merges.

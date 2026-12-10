@@ -1,0 +1,3 @@
+match: pr view 8 -R soodoh/example --json mergeable,headRefOid,baseRefName,isDraft,labels
+---
+{"mergeable": "CONFLICTING", "headRefOid": "def456", "baseRefName": "main", "isDraft": false, "labels": []}

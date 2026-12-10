@@ -1,42 +1,100 @@
 #!/usr/bin/env bash
 # Publish a review verdict: a PR comment, the agent-review check run on the
-# head SHA, then the follow-up (dispatch fix, or hand the PR to the owner).
+# head SHA, then the next step (dispatch fix, hand the PR to the owner, or file
+# an upgrade issue for a Renovate PR). On an agent PR's terminal review it also
+# files the review's follow_ups as needs-triage issues, before the check run.
 #
 # Environment:
 #   REPO, PR, HEAD_SHA   the pull request and the commit that was reviewed
 #   KIND                 agent | renovate (who wrote the PR)
 #   VERDICT              pass | changes | human | error
 #   SUMMARY              one or two sentences for the check run
-#   BODY_FILE            markdown findings to post as the PR comment (optional)
+#   BODY_FILE            markdown findings to post as the PR comment, and as the
+#                        upgrade issue body for a Renovate `changes` verdict (optional)
 #   MAX_ROUNDS           change-request rounds before escalating (default 2)
-#   PROTECTED_PATHS      space-separated path prefixes that always need the owner
+#   PROTECTED_PATHS      whitespace-separated path prefixes that always need the owner
 #                        (default ".github/"; empty turns the check off)
+#   RENOVATE_USES_EXEMPT true | false (default false; review.yml always sets it from
+#                        its input, which defaults to true). When true, a passing
+#                        Renovate PR whose only changes under PROTECTED_PATHS are
+#                        `uses:` ref bumps skips the protected-paths override
+#   FOLLOW_UPS_FILE      JSON array of {title, body}: pre-existing bugs and deferred
+#                        work from the review (optional; empty or unset files nothing).
+#                        Agent PRs only: each becomes a needs-triage issue, linked
+#                        from the review comment. Filed only on a terminal review:
+#                        pass, human, or changes that escalates instead of dispatching
+#                        fix. See lib/follow-ups.sh.
 #   GH_TOKEN             Agent App token: pull_requests, issues, checks and actions write
 set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+# shellcheck source=lib/follow-ups.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/follow-ups.sh"
 
 require_env REPO PR HEAD_SHA KIND VERDICT
 MAX_ROUNDS="${MAX_ROUNDS:-2}"
 SUMMARY="${SUMMARY:-}"
 PROTECTED_PATHS="${PROTECTED_PATHS-.github/}"
+# Split on any whitespace (spaces, tabs, newlines), e.g. a YAML `|` block.
+set -f
+# shellcheck disable=SC2206
+prefixes=($PROTECTED_PATHS)
+set +f
+
+# True when every changed file under a protected prefix is a modified file that
+# only bumps `uses:` refs, as in a Renovate action bump. In each such file every
+# removed `uses:` line pairs, in order within the same run of consecutive changed
+# lines (context lines and `@@` headers end a run), with an added `uses:` line for
+# the same `owner/repo[/path]` (same indentation and key or list-item form); only
+# the `@ref` and a trailing `# ...` comment may differ. Any other changed line, an
+# added, removed or moved step, or a swapped action is not a bump. The diff decides, not
+# the model. Fails closed: a protected file with no patch (binary, too large, pure
+# rename), a rename, a `uses:` value with no `@ref`, or any error reading the
+# files returns false.
+renovate_uses_only() {
+  local pages
+  pages="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[]' | jq -s '.')" || return 1
+  # The prefixes come from the same array the bash loop uses, so both sides
+  # agree on the tokens whatever whitespace separates them.
+  jq -e '
+    $ARGS.positional as $p
+    | "^(?<sign>[+-])(?<head>\\s*(?:-\\s+)?uses:\\s+[^\\s#@]+)@[^\\s#]+(?:\\s+#.*)?$" as $uses
+    | def runs:
+        reduce (.patch | split("\n"))[] as $l ({runs: [], open: false};
+          if ($l | test("^[+-]")) then
+            (if .open then .runs[-1] += [$l] else .runs += [[$l]] | .open = true end)
+          else .open = false end)
+        | .runs;
+      def bump:
+        all(runs[]; all(.[]; test($uses))
+          and (map(capture($uses)) as $c
+               | ($c | map(select(.sign == "-") | .head)) == ($c | map(select(.sign == "+") | .head))));
+      [.[] | select(.filename as $f | any($p[]; . as $x | $f | startswith($x)))] as $protected
+    | ($protected | length) > 0
+      and all($protected[]; .status == "modified" and ((.patch // "") | length) > 0 and bump)
+  ' --args "${prefixes[@]}" <<<"$pages" >/dev/null
+}
 
 # A passing review can't merge changes to protected paths: the ruleset's
 # code-owner rule doesn't reliably hold them with 0 required approvals, so the
-# check fails and the owner merges after reading the change.
+# check fails and the owner merges after reading the change. The one exception
+# is a Renovate PR that only bumps `uses:` refs (see renovate_uses_only).
 if [[ "$VERDICT" == "pass" && -n "$PROTECTED_PATHS" ]]; then
   files="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename')"
-  for prefix in $PROTECTED_PATHS; do
-    hit=""
+  hit="" hit_prefix=""
+  for prefix in "${prefixes[@]}"; do
     while IFS= read -r file; do
-      if [[ "$file" == "$prefix"* ]]; then hit="$file" && break; fi
+      if [[ "$file" == "$prefix"* ]]; then hit="$file" hit_prefix="$prefix" && break 2; fi
     done <<<"$files"
-    if [[ -n "$hit" ]]; then
-      VERDICT=human
-      SUMMARY="Changes $prefix (e.g. $hit), which needs the owner. Review: ${SUMMARY:-passed}"
-      break
-    fi
   done
+  if [[ -n "$hit" ]]; then
+    if [[ "$KIND" == "renovate" && "${RENOVATE_USES_EXEMPT:-false}" == "true" ]] && renovate_uses_only; then
+      SUMMARY="Renovate changes only \`uses:\` refs under ${prefixes[*]}. Review: ${SUMMARY:-passed}"
+    else
+      VERDICT=human
+      SUMMARY="Changes $hit_prefix (e.g. $hit), which needs the owner. Review: ${SUMMARY:-passed}"
+    fi
+  fi
 fi
 
 case "$VERDICT" in
@@ -52,13 +110,56 @@ esac
 # Count earlier rounds before this run adds its own check run.
 prior="$(review_failures "$REPO" "$PR")"
 
+comment_url=""
 if [[ -n "${BODY_FILE:-}" && -s "$BODY_FILE" ]]; then
   {
     printf '## Agent review: %s\n\n' "$title"
     printf 'Reviewed commit %s.\n\n' "$HEAD_SHA"
     cat "$BODY_FILE"
   } >"$RUNNER_TEMP/review-comment.md"
-  gh pr comment "$PR" -R "$REPO" --body-file "$RUNNER_TEMP/review-comment.md" >/dev/null
+  comment_url="$(gh pr comment "$PR" -R "$REPO" --body-file "$RUNNER_TEMP/review-comment.md")"
+  comment_url="${comment_url##*$'\n'}"
+fi
+
+# File the review's follow-ups before the check run, so they exist before an
+# approval can merge the PR. Nothing here may stop the check run or change the
+# verdict, so every failure only warns. Only a terminal review files them: a
+# changes round that dispatches fix leaves them in the comment, and the
+# re-review prompt asks the review of the fixed head to repeat them in its own
+# follow_ups; one it doesn't repeat is not filed.
+terminal=0
+case "$VERDICT" in
+  pass | human) terminal=1 ;;
+  changes) if [[ "$KIND" != "agent" ]] || ((prior >= MAX_ROUNDS)); then terminal=1; fi ;;
+esac
+if [[ -n "${FOLLOW_UPS_FILE:-}" && -s "$FOLLOW_UPS_FILE" ]]; then
+  if [[ "$KIND" != "agent" ]]; then
+    # Issues filed here are authored by the App, which triage trusts. A
+    # Renovate review reads upstream release notes, which are untrusted.
+    notice "ignoring review follow-ups on a $KIND PR; only agent PRs file issues"
+  elif ((!terminal)); then
+    notice "not filing review follow-ups on a $VERDICT round that dispatches fix; they stay in the review comment"
+  else
+    filed="$(file_follow_ups "$REPO" "$PR" "$HEAD_SHA" "${comment_url:-https://github.com/$REPO/pull/$PR}" "$FOLLOW_UPS_FILE")" ||
+      warn "filing follow-ups failed"
+    list=""
+    while IFS=' ' read -r status link; do
+      case "$status" in
+        filed) list+="- Filed: $link"$'\n' ;;
+        existing) list+="- Already open: $link"$'\n' ;;
+      esac
+    done <<<"$filed"
+    comment_id="${comment_url##*issuecomment-}"
+    if [[ -n "$list" && -n "$comment_url" && "$comment_id" =~ ^[0-9]+$ ]]; then
+      {
+        cat "$RUNNER_TEMP/review-comment.md"
+        printf '\n\n### Follow-ups\n\n%s' "$list"
+      } >"$RUNNER_TEMP/review-comment-final.md"
+      jq -n --rawfile body "$RUNNER_TEMP/review-comment-final.md" '{body: $body}' |
+        gh api -X PATCH "repos/$REPO/issues/comments/$comment_id" --input - >/dev/null ||
+        warn "could not add the follow-up links to the review comment"
+    fi
+  fi
 fi
 
 jq -n --arg sha "$HEAD_SHA" --arg c "$conclusion" --arg t "$title" --arg s "$SUMMARY" \
@@ -78,7 +179,24 @@ case "$VERDICT" in
     escalate "$REPO" "$PR" "agent review needs a human decision on this PR: $SUMMARY"
     ;;
   changes)
-    if [[ "$KIND" != "agent" ]]; then
+    if [[ "$KIND" == "renovate" ]]; then
+      # Renovate PRs never get fix: the migration is filed as an issue for
+      # implement. The failing check keeps the PR from merging meanwhile.
+      pr_url="https://github.com/$REPO/pull/$PR"
+      existing="$(open_issue_for_pr "$REPO" "$pr_url")"
+      if [[ -n "$existing" ]]; then
+        summary "Upgrade issue #$existing already open for $pr_url; filed nothing."
+      else
+        pr_title="$(gh pr view "$PR" -R "$REPO" --json title --jq '.title')"
+        issue_url="$(file_upgrade_issue "$REPO" "$pr_url" "$pr_title" "${BODY_FILE:-/dev/null}")"
+        [[ -n "$issue_url" ]] || die "could not file the upgrade issue for $pr_url"
+        # A failed comment must not fail the step: the issue exists, so a re-run files nothing more.
+        gh pr comment "$PR" -R "$REPO" \
+          --body "Agent review found a migration this upgrade needs, so it is filed as $issue_url. This PR stays blocked until Renovate closes it." >/dev/null ||
+          warn "could not link $issue_url on PR #$PR"
+        summary "Filed upgrade issue $issue_url for $pr_url."
+      fi
+    elif [[ "$KIND" != "agent" ]]; then
       escalate "$REPO" "$PR" "agent review requested changes on this $KIND PR: $SUMMARY"
     elif ((prior >= MAX_ROUNDS)); then
       escalate "$REPO" "$PR" "agent review still requests changes after $prior fix rounds: $SUMMARY"
