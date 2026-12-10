@@ -109,7 +109,7 @@ jobs:
 
             When you draft the breakdown:
             - Besides logical dependencies, find tickets that will edit the same files or make the same one-way decision (a format or version bump, a migration, a shared contract or schema). Chain each such group in ticket order: every ticket after the first is blocked by the one before it, so only one of them is startable at a time. Tickets that share nothing stay unchained.
-            - Give the reason on the ticket's "Blocked by" line, for example "T2 (same backup-format files)", so the owner approves the edges with the breakdown.
+            - Give the reason on the ticket's "Blocked by" line, for example "T2 (same backup-format files)", so the owner approves the edges with the breakdown. Keep the ticket's logical blockers too; the chain edge is an addition. On publish, create these edges like any other.
 
             When you publish:
             - Create the tickets in dependency order as sub-issues of #${{ needs.gate.outputs.number }}, following docs/agents/issue-tracker.md.
