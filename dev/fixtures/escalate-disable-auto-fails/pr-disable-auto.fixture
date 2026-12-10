@@ -1,0 +1,4 @@
+match: pr merge 7 -R soodoh/example --disable-auto
+exit: 1
+stderr: GraphQL: Resource not accessible by integration (disablePullRequestAutoMerge)
+---

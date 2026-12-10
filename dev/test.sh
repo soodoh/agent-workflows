@@ -1,0 +1,470 @@
+#!/usr/bin/env bash
+# Regression tests for the guard scripts, run offline against dev/stub-gh.
+#
+# Each case is a function named t_<name>. It runs in a subshell with a fresh
+# temp dir ($CASE_DIR) and gh log. A passing case prints `ok` and its name; a
+# failing one prints `FAIL` and its name, then its failures and the script's
+# stderr. The
+# suite exits non-zero if any case fails. Pass case names to run only those.
+#
+# To add a case: put the fixtures for the gh calls it makes in a directory per
+# scenario under dev/fixtures/ (see dev/stub-gh for the format; cases share
+# directories, so the names describe the scenario, not the case), then write
+#
+#   t_my_case() {
+#     fixtures my-case review-result      # searched in this order
+#     run scripts/review-result.sh REPO=soodoh/example VERDICT=pass ...
+#     expect_status 0
+#     expect_call 'pr comment 7 -R soodoh/example --body *'
+#   }
+#
+# Patterns match a whole gh log line, and only `*` is a wildcard (see
+# dev/stub-gh). A case also fails if the script made a gh call with no fixture,
+# or if the stub hit a broken fixture setup.
+#
+# No `set -e`: a failed check records a failure and the case goes on, so one
+# run reports every failure in a case.
+set -uo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit
+ROOT="$PWD"
+
+# timeout: the command prefix for a 60s limit. Stock macOS has no `timeout`;
+# use coreutils' `gtimeout` there. Without either, refuse to run: a case with
+# no limit can hang the suite.
+if command -v timeout >/dev/null; then timeout=(timeout 60)
+elif command -v gtimeout >/dev/null; then timeout=(gtimeout 60)
+else
+  echo "dev/test.sh needs timeout or gtimeout (on macOS: brew install coreutils)" >&2
+  exit 1
+fi
+# Remove the current case's temp dir if the run is interrupted.
+trap '[[ -z "${CASE_DIR:-}" ]] || rm -rf "$CASE_DIR"' EXIT
+
+# fixtures DIR...: the fixture directories under dev/fixtures, searched in order.
+fixtures() {
+  local dir list=""
+  for dir in "$@"; do list+="${list:+:}$ROOT/dev/fixtures/$dir"; done
+  STUB_GH_FIXTURES="$list"
+}
+
+# run SCRIPT [NAME=VALUE...]: run SCRIPT with only these variables (plus PATH,
+# HOME, RUNNER_TEMP, GITHUB_STEP_SUMMARY and the stub's), with stdin from
+# /dev/null and a 60s timeout on the script run. Sets $status, and writes
+# $CASE_DIR/stdout and $CASE_DIR/stderr.
+run() {
+  local script="$1"
+  shift
+  env -i PATH="$CASE_DIR/bin:$PATH" HOME="$CASE_DIR" RUNNER_TEMP="$CASE_DIR/runner" \
+    GITHUB_STEP_SUMMARY="$CASE_DIR/summary" \
+    STUB_GH_FIXTURES="${STUB_GH_FIXTURES:-}" STUB_GH_LOG="$CASE_DIR/gh.log" "$@" \
+    "${timeout[@]}" "$ROOT/$script" </dev/null >"$CASE_DIR/stdout" 2>"$CASE_DIR/stderr"
+  status=$?
+}
+
+# stub_call FIXTURE_DIR LOG ARGS...: call dev/stub-gh directly (for the stub's
+# own cases), with a 60s timeout. Stdin and stderr are the caller's.
+stub_call() {
+  local dir="$1" log="$2"
+  shift 2
+  STUB_GH_FIXTURES="$dir" STUB_GH_LOG="$log" "${timeout[@]}" "$CASE_DIR/bin/gh" "$@"
+}
+
+fail() { printf '  %s\n' "$*" >>"$CASE_DIR/failures"; }
+
+# glob PATTERN: PATTERN as a bash glob in which only `*` is special.
+# A copy of the one in dev/stub-gh (which runs on its own as `gh`); keep both
+# equal so assertions match the way fixtures do.
+# shellcheck disable=SC2001 # a ${var//} replacement can't use \& before bash 5.2
+glob() { sed 's/[^*]/\\&/g' <<<"$1"; }
+
+# has_line FILE PATTERN: some line of FILE matches PATTERN.
+has_line() {
+  local line pattern
+  pattern="$(glob "$2")"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    # shellcheck disable=SC2053 # the right side is a glob on purpose
+    [[ "$line" == $pattern ]] && return 0
+  done <"$1"
+  return 1
+}
+
+expect_status() {
+  [[ "$status" == "$1" ]] || fail "exit status $status, expected $1"
+}
+
+# expect_output PATTERN: a line of stdout (e.g. key=value) matches.
+expect_output() {
+  has_line "$CASE_DIR/stdout" "$1" || fail "no stdout line matches: $1"
+}
+
+# expect_stderr PATTERN / expect_no_stderr PATTERN: a line of the script's
+# stderr does or doesn't match.
+expect_stderr() {
+  has_line "$CASE_DIR/stderr" "$1" || fail "no stderr line matches: $1"
+}
+expect_no_stderr() {
+  if has_line "$CASE_DIR/stderr" "$1"; then fail "unexpected stderr line: $1"; fi
+}
+
+# expect_call PATTERN / expect_no_call PATTERN: a gh call (with its
+# `<<< payload`, if any) does or doesn't match.
+expect_call() {
+  has_line "$CASE_DIR/gh.log" "$1" || fail "no gh call matches: $1"
+}
+expect_no_call() {
+  if has_line "$CASE_DIR/gh.log" "$1"; then fail "unexpected gh call: $1"; fi
+}
+
+run_case() {
+  local name="$1"
+  CASE_DIR="$(mktemp -d)"
+  mkdir -p "$CASE_DIR/bin" "$CASE_DIR/runner"
+  ln -s "$ROOT/dev/stub-gh" "$CASE_DIR/bin/gh"
+  touch "$CASE_DIR/gh.log" "$CASE_DIR/summary" "$CASE_DIR/stdout" "$CASE_DIR/stderr" "$CASE_DIR/failures"
+  ("t_$name") || fail "case function returned non-zero"
+  if grep -q '^UNMATCHED ' "$CASE_DIR/gh.log"; then
+    fail "gh calls without a fixture:"
+    sed -n 's/^UNMATCHED /    gh /p' "$CASE_DIR/gh.log" >>"$CASE_DIR/failures"
+  fi
+  if grep -q '^STUB-ERROR ' "$CASE_DIR/gh.log"; then
+    fail "stub-gh errors:"
+    sed -n 's/^STUB-ERROR /    /p' "$CASE_DIR/gh.log" >>"$CASE_DIR/failures"
+  fi
+  if [[ -s "$CASE_DIR/failures" ]]; then
+    printf 'FAIL %s\n' "$name"
+    cat "$CASE_DIR/failures"
+    printf '  stderr:\n'
+    sed 's/^/    /' "$CASE_DIR/stderr"
+    rm -rf "$CASE_DIR"
+    return 1
+  fi
+  printf 'ok   %s\n' "$name"
+  rm -rf "$CASE_DIR"
+}
+
+## dev/stub-gh
+
+t_stub_applies_jq_and_logs_payloads() {
+  mkdir -p "$CASE_DIR/fx"
+  printf 'match: api x --jq *\n---\n{"a": [1, 2]}\n' >"$CASE_DIR/fx/a.fixture"
+  printf 'match: api y --input -\n' >"$CASE_DIR/fx/b.fixture"
+  printf 'hello\nworld\n' >"$CASE_DIR/body.md"
+  printf 'match: pr comment 1 --body-file *\n' >"$CASE_DIR/fx/c.fixture"
+  local out
+  out="$(stub_call "$CASE_DIR/fx" "$CASE_DIR/gh.log" api x --jq '.a[]' </dev/null)"
+  [[ "$out" == $'1\n2' ]] || fail "--jq output was: $out"
+  stub_call "$CASE_DIR/fx" "$CASE_DIR/gh.log" api y --input - <<<'{"k": 1}'
+  stub_call "$CASE_DIR/fx" "$CASE_DIR/gh.log" pr comment 1 --body-file "$CASE_DIR/body.md" </dev/null
+  expect_call 'api x --jq .a[]'
+  expect_call 'api y --input - <<< {"k": 1}'
+  expect_call 'pr comment 1 --body-file * <<< hello\nworld'
+}
+
+t_stub_fails_on_unmatched_call() {
+  mkdir -p "$CASE_DIR/fx"
+  status=0
+  stub_call "$CASE_DIR/fx" "$CASE_DIR/stub.log" pr view 1 </dev/null 2>"$CASE_DIR/stderr" || status=$?
+  expect_status 127
+  has_line "$CASE_DIR/stub.log" 'UNMATCHED pr view 1' || fail "unmatched call not logged"
+  grep -q 'no fixture for: gh pr view 1' "$CASE_DIR/stderr" || fail "unmatched call not reported on stderr"
+}
+
+t_stub_fixture_sets_exit_and_stderr() {
+  mkdir -p "$CASE_DIR/fx"
+  printf 'match: pr merge 1 --disable-auto\nexit: 1\nstderr: GraphQL: denied\n---\n' >"$CASE_DIR/fx/a.fixture"
+  status=0
+  stub_call "$CASE_DIR/fx" "$CASE_DIR/gh.log" pr merge 1 --disable-auto </dev/null 2>"$CASE_DIR/stderr" || status=$?
+  expect_status 1
+  expect_stderr 'GraphQL: denied'
+  expect_call 'pr merge 1 --disable-auto'
+}
+
+t_stub_reports_setup_errors() {
+  mkdir -p "$CASE_DIR/fx"
+  printf 'exit: 0\n---\n' >"$CASE_DIR/fx/a.fixture"
+  local log="$CASE_DIR/stub.log" s1=0 s2=0 s3=0
+  stub_call "" "$log" pr view 1 </dev/null 2>/dev/null || s1=$?
+  stub_call "$CASE_DIR/fx" "$log" pr view 1 </dev/null 2>/dev/null || s2=$?
+  stub_call "$CASE_DIR/fx" "$log" pr comment 1 --body-file - <<<'x' 2>/dev/null || s3=$?
+  [[ "$s1 $s2 $s3" == "2 2 2" ]] || fail "exit statuses were $s1 $s2 $s3, expected 2 2 2"
+  has_line "$log" 'STUB-ERROR STUB_GH_FIXTURES is not set: gh pr view 1' || fail "unset fixtures not logged"
+  has_line "$log" 'STUB-ERROR */a.fixture has no match: line' || fail "fixture without match: not logged"
+  has_line "$log" 'STUB-ERROR --body-file - is not supported*' || fail "--body-file - not logged"
+}
+
+t_stub_reports_broken_fixtures() {
+  mkdir -p "$CASE_DIR/fx" "$CASE_DIR/typo" "$CASE_DIR/exit" "$CASE_DIR/json"
+  printf 'match: pr view 1\n---\n{}\n' >"$CASE_DIR/fx/a.fixture"
+  printf 'match: pr view 1\nexti: 1\n---\n' >"$CASE_DIR/typo/a.fixture"
+  printf 'match: pr view 1\nexit: one\n---\n' >"$CASE_DIR/exit/a.fixture"
+  printf 'match: pr view 1 --jq *\n---\n{"a": \n' >"$CASE_DIR/json/a.fixture"
+  local log="$CASE_DIR/stub.log" s1=0 s2=0 s3=0 s4=0
+  stub_call "$CASE_DIR/missing:$CASE_DIR/fx" "$log" pr view 1 </dev/null >/dev/null 2>&1 || s1=$?
+  stub_call "$CASE_DIR/typo" "$log" pr view 1 </dev/null 2>/dev/null || s2=$?
+  stub_call "$CASE_DIR/exit" "$log" pr view 1 </dev/null 2>/dev/null || s3=$?
+  stub_call "$CASE_DIR/json" "$log" pr view 1 --jq .a </dev/null 2>/dev/null || s4=$?
+  [[ "$s1 $s2 $s3 $s4" == "2 2 2 2" ]] || fail "exit statuses were $s1 $s2 $s3 $s4, expected 2 2 2 2"
+  has_line "$log" 'STUB-ERROR fixture directory */missing does not exist: gh pr view 1' ||
+    fail "missing fixture directory not logged"
+  has_line "$log" 'STUB-ERROR */a.fixture has an unknown header line: exti: 1' || fail "unknown header not logged"
+  has_line "$log" 'STUB-ERROR */a.fixture has a non-numeric exit: one' || fail "non-numeric exit: not logged"
+  has_line "$log" "STUB-ERROR */a.fixture has a body that isn't valid JSON: gh pr view 1 --jq .a" ||
+    fail "invalid JSON body not logged"
+}
+
+t_stub_reports_jq_and_body_file_errors() {
+  mkdir -p "$CASE_DIR/empty" "$CASE_DIR/arr"
+  printf 'match: pr view 1 --jq *\n' >"$CASE_DIR/empty/a.fixture"
+  printf 'match: pr view 1 --jq *\n---\n[1]\n' >"$CASE_DIR/arr/a.fixture"
+  printf 'match: pr comment 1 --body-file *\n' >"$CASE_DIR/arr/b.fixture"
+  local log="$CASE_DIR/stub.log" s1=0 s2=0 s3=0
+  stub_call "$CASE_DIR/empty" "$log" pr view 1 --jq .a </dev/null 2>/dev/null || s1=$?
+  stub_call "$CASE_DIR/arr" "$log" pr view 1 --jq .a </dev/null 2>/dev/null || s2=$?
+  stub_call "$CASE_DIR/arr" "$log" pr comment 1 --body-file "$CASE_DIR/nope.md" </dev/null 2>/dev/null || s3=$?
+  [[ "$s1 $s2 $s3" == "2 2 2" ]] || fail "exit statuses were $s1 $s2 $s3, expected 2 2 2"
+  has_line "$log" 'STUB-ERROR */a.fixture has an empty body: gh pr view 1 --jq .a' || fail "empty body not logged"
+  has_line "$log" 'STUB-ERROR jq failed on */a.fixture: gh pr view 1 --jq .a' || fail "jq error not logged"
+  has_line "$log" 'STUB-ERROR --body-file */nope.md is not readable: *' || fail "unreadable --body-file not logged"
+}
+
+# A broken fixture after the match, in the same or a later directory, still
+# fails the call.
+t_stub_checks_fixtures_after_the_match() {
+  mkdir -p "$CASE_DIR/fx" "$CASE_DIR/later"
+  printf 'match: pr view 1\n---\n{}\n' >"$CASE_DIR/fx/a.fixture"
+  printf 'match: pr view 2\nexti: 1\n---\n' >"$CASE_DIR/fx/b.fixture"
+  printf 'match: pr view 1\n---\n{}\n' >"$CASE_DIR/later/a.fixture"
+  local log="$CASE_DIR/stub.log" s1=0 s2=0
+  stub_call "$CASE_DIR/fx" "$log" pr view 1 </dev/null >/dev/null 2>&1 || s1=$?
+  stub_call "$CASE_DIR/later:$CASE_DIR/missing" "$log" pr view 1 </dev/null >/dev/null 2>&1 || s2=$?
+  [[ "$s1 $s2" == "2 2" ]] || fail "exit statuses were $s1 $s2, expected 2 2"
+  has_line "$log" 'STUB-ERROR */b.fixture has an unknown header line: exti: 1' ||
+    fail "broken fixture after the match not logged"
+  has_line "$log" 'STUB-ERROR fixture directory */missing does not exist: gh pr view 1' ||
+    fail "missing directory after the match not logged"
+}
+
+# `exit:` must be 0-255 (so `exit 256` can't turn into a silent 0), and
+# leading zeros are stripped (so `exit: 00` returns the body like `exit: 0`).
+t_stub_checks_exit_values() {
+  mkdir -p "$CASE_DIR/zero" "$CASE_DIR/one" "$CASE_DIR/big"
+  printf 'match: pr view 1\nexit: 00\n---\nbody\n' >"$CASE_DIR/zero/a.fixture"
+  printf 'match: pr view 1\nexit: 01\n---\n' >"$CASE_DIR/one/a.fixture"
+  printf 'match: pr view 1\nexit: 256\n---\n' >"$CASE_DIR/big/a.fixture"
+  local log="$CASE_DIR/stub.log" out s1=0 s2=0 s3=0
+  out="$(stub_call "$CASE_DIR/zero" "$log" pr view 1 </dev/null)" || s1=$?
+  stub_call "$CASE_DIR/one" "$log" pr view 1 </dev/null 2>/dev/null || s2=$?
+  stub_call "$CASE_DIR/big" "$log" pr view 1 </dev/null 2>/dev/null || s3=$?
+  [[ "$s1 $s2 $s3" == "0 1 2" ]] || fail "exit statuses were $s1 $s2 $s3, expected 0 1 2"
+  [[ "$out" == body ]] || fail "exit: 00 printed: $out"
+  has_line "$log" 'STUB-ERROR */a.fixture has an exit: outside 0-255: 256' || fail "exit: 256 not logged"
+}
+
+# A repeated header line is an error, not a silent override.
+t_stub_reports_repeated_header_lines() {
+  mkdir -p "$CASE_DIR/match" "$CASE_DIR/exit" "$CASE_DIR/err"
+  printf 'match: pr view 1\nmatch: pr view 2\n---\n' >"$CASE_DIR/match/a.fixture"
+  printf 'match: pr view 1\nexit: 0\nexit: 1\n---\n' >"$CASE_DIR/exit/a.fixture"
+  printf 'match: pr view 1\nstderr: a\nstderr: b\n---\n' >"$CASE_DIR/err/a.fixture"
+  local log="$CASE_DIR/stub.log" s1=0 s2=0 s3=0
+  stub_call "$CASE_DIR/match" "$log" pr view 1 </dev/null 2>/dev/null || s1=$?
+  stub_call "$CASE_DIR/exit" "$log" pr view 1 </dev/null 2>/dev/null || s2=$?
+  stub_call "$CASE_DIR/err" "$log" pr view 1 </dev/null 2>/dev/null || s3=$?
+  [[ "$s1 $s2 $s3" == "2 2 2" ]] || fail "exit statuses were $s1 $s2 $s3, expected 2 2 2"
+  has_line "$log" 'STUB-ERROR */a.fixture has more than one match: line' || fail "repeated match: not logged"
+  has_line "$log" 'STUB-ERROR */a.fixture has more than one exit: line' || fail "repeated exit: not logged"
+  has_line "$log" 'STUB-ERROR */a.fixture has more than one stderr: line' || fail "repeated stderr: not logged"
+}
+
+t_has_line_checks_a_last_line_without_newline() {
+  printf 'first\nlast' >"$CASE_DIR/file"
+  has_line "$CASE_DIR/file" 'last' || fail "last line without a newline was skipped"
+}
+
+## scripts/review-result.sh
+
+review_env=(REPO=soodoh/example PR=7 HEAD_SHA=abc123 KIND=agent "SUMMARY=Looks good")
+
+t_review_protected_path_needs_human() {
+  fixtures review-protected-path review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=pass
+  expect_status 0
+  expect_output 'https://github.com/soodoh/example/runs/1'
+  expect_call 'api -X POST repos/soodoh/example/check-runs --input - --jq .html_url <<< *"conclusion": "failure"*"title": "Needs a human decision"*.github/workflows/ci.yml*'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review needs a human decision*'
+}
+
+t_review_no_protected_path_passes() {
+  fixtures review-no-protected-path review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=pass
+  expect_status 0
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*"title": "Approved by agent review"*'
+  expect_no_call 'pr edit *'
+  expect_no_call 'pr merge *'
+  expect_no_call 'pr comment *'
+}
+
+t_review_protected_paths_off_skips_check() {
+  fixtures review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=pass PROTECTED_PATHS=
+  expect_status 0
+  expect_no_call '*/pulls/7/files*'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
+  expect_no_call 'pr comment *'
+}
+
+## escalate (scripts/lib/common.sh), through review-result.sh VERDICT=human
+
+t_escalate_disables_auto_merge() {
+  fixtures review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
+  expect_call 'pr merge 7 -R soodoh/example --disable-auto'
+  expect_call 'issue edit 12 -R soodoh/example --add-label ready-for-human --remove-label ready-for-agent'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review needs a human decision on this PR: Looks good'
+  expect_no_stderr '*auto-merge*'
+}
+
+t_escalate_skips_disable_auto_when_off() {
+  fixtures escalate-auto-merge-off review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
+  expect_no_call 'pr merge *'
+  expect_stderr 'auto-merge is not enabled on #7'
+  expect_call 'issue edit 12 -R soodoh/example --add-label ready-for-human --remove-label ready-for-agent'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
+}
+
+# When the auto-merge state can't be read, escalate still tries to turn it off.
+t_escalate_disables_auto_merge_when_state_unreadable() {
+  fixtures escalate-auto-merge-unreadable review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
+  expect_call 'pr merge 7 -R soodoh/example --disable-auto'
+  expect_no_stderr '*could not turn off auto-merge*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
+}
+
+t_escalate_continues_when_disable_auto_fails() {
+  fixtures escalate-disable-auto-fails review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_call 'pr merge 7 -R soodoh/example --disable-auto'
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'issue edit 12 -R soodoh/example --add-label ready-for-human --remove-label ready-for-agent'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
+  expect_stderr '::warning::could not turn off auto-merge on #7: GraphQL: Resource not accessible by integration (disablePullRequestAutoMerge)'
+  has_line "$CASE_DIR/summary" '- Auto-merge may still be on for soodoh/example#7: turning it off failed (GraphQL: Resource not accessible by integration (disablePullRequestAutoMerge))' ||
+    fail "failed --disable-auto not reported in the step summary"
+}
+
+## scripts/pr-closed.sh
+
+closed_env=(REPO=soodoh/example NUMBER=9)
+
+t_pr_closed_ignores_non_agent_pr() {
+  fixtures pr-closed-not-agent pr-closed
+  run scripts/pr-closed.sh "${closed_env[@]}" SENDER=soodoh
+  expect_status 0
+  expect_call 'pr view 9 *'
+  expect_no_call 'issue *'
+  expect_no_call 'api -X DELETE *'
+}
+
+t_pr_closed_merged_closes_issue_completed() {
+  fixtures pr-closed-merged pr-closed
+  run scripts/pr-closed.sh "${closed_env[@]}" SENDER=soodoh
+  expect_status 0
+  expect_call 'issue close 12 -R soodoh/example --reason completed'
+  expect_no_call 'issue edit *'
+  expect_no_call 'api -X DELETE *'
+}
+
+# #64: the PR's escalation labels go before the issue checks, so they are
+# cleared even when the issue is already closed. Other labels stay.
+t_pr_closed_clears_escalation_labels() {
+  fixtures pr-closed-escalated pr-closed
+  run scripts/pr-closed.sh "${closed_env[@]}" SENDER=soodoh
+  expect_status 0
+  expect_call 'api -X DELETE repos/soodoh/example/issues/9/labels/ready-for-human'
+  expect_call 'api -X DELETE repos/soodoh/example/issues/9/labels/agent-waiting'
+  expect_no_call 'api -X DELETE repos/soodoh/example/issues/9/labels/agent-working'
+  expect_no_call 'api -X DELETE repos/soodoh/example/issues/9/labels/bug'
+  expect_call 'issue view 12 *'
+  expect_no_call 'issue close *'
+  expect_no_call 'issue edit *'
+}
+
+t_pr_closed_label_removal_failure_only_warns() {
+  fixtures pr-closed-label-delete-fails pr-closed-escalated pr-closed
+  run scripts/pr-closed.sh "${closed_env[@]}" SENDER=soodoh
+  expect_status 0
+  expect_stderr "::warning::could not remove 'ready-for-human' from PR #9"
+  expect_call 'api -X DELETE repos/soodoh/example/issues/9/labels/agent-waiting'
+  expect_call 'issue view 12 *'
+}
+
+t_pr_closed_by_agent_app_leaves_issue_open() {
+  fixtures pr-closed-unmerged pr-closed
+  run scripts/pr-closed.sh "${closed_env[@]}" SENDER='soodoh-agent[bot]'
+  expect_status 0
+  expect_call 'issue view 12 *'
+  expect_no_call 'issue close *'
+  expect_no_call 'issue edit *'
+}
+
+t_pr_closed_unmerged_closes_issue_not_planned() {
+  fixtures pr-closed-unmerged pr-closed
+  run scripts/pr-closed.sh "${closed_env[@]}" SENDER=soodoh
+  expect_status 0
+  expect_call 'issue edit 12 -R soodoh/example --remove-label ready-for-agent'
+  expect_call 'issue edit 12 -R soodoh/example --remove-label agent-working'
+  expect_call 'issue edit 12 -R soodoh/example --remove-label agent-waiting'
+  expect_call 'issue close 12 -R soodoh/example --reason not planned --comment PR #9 was closed without merging*'
+}
+
+## owner_hold skips (scripts/lib/common.sh, #65)
+
+t_ci_failure_skips_pr_held_by_owner() {
+  fixtures ci-failure-held
+  run scripts/ci-failure.sh REPO=soodoh/example HEAD_BRANCH=agent/12-fix-it HEAD_SHA=abc123 PR=7
+  expect_status 0
+  expect_output 'action=skip'
+  expect_stderr 'PR #7 skipped: labelled ready-for-human, waiting on the owner'
+  expect_call 'pr view 7 *'
+  expect_no_call 'api *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'workflow run *'
+}
+
+t_find_conflicts_skips_pr_held_by_owner() {
+  fixtures find-conflicts-held
+  run scripts/find-conflicts.sh REPO=soodoh/example
+  expect_status 0
+  expect_output 'conflicting='
+  expect_stderr 'PR #7 skipped: labelled agent-waiting, waiting on the owner'
+  has_line "$CASE_DIR/summary" 'Skipped, waiting on the owner: #7 (agent-waiting)' ||
+    fail "skip not reported in the step summary"
+  expect_no_call 'api *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'workflow run *'
+}
+
+if (($#)); then
+  cases=("$@")
+else
+  cases=()
+  while read -r name; do cases+=("$name"); done < <(declare -F | sed -n "s/^declare -f t_//p")
+fi
+failed=0
+for name in "${cases[@]}"; do
+  run_case "$name" || failed=$((failed + 1))
+done
+echo "${#cases[@]} cases, $failed failed"
+((failed == 0))
