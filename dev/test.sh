@@ -104,6 +104,10 @@ expect_output() {
   has_line "$CASE_DIR/stdout" "$1" || fail "no stdout line matches: $1"
 }
 
+expect_no_output() {
+  if has_line "$CASE_DIR/stdout" "$1"; then fail "unexpected stdout line: $1"; fi
+}
+
 # expect_stderr PATTERN / expect_no_stderr PATTERN: a line of the script's
 # stderr does or doesn't match.
 expect_stderr() {
@@ -417,6 +421,16 @@ t_escalate_app_pr_off_an_agent_branch_gets_only_ready_for_human() {
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
 }
 
+# #72, #217: the same holds for an agent/* branch with no issue number.
+t_escalate_app_pr_on_a_non_issue_agent_branch_gets_only_ready_for_human() {
+  fixtures review-head-non-issue-agent review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
+}
+
 ## review rounds and BODY_FILE (scripts/review-result.sh, review_failures in scripts/lib/common.sh)
 
 # The PR has two commits with three failed or cancelled agent-review runs, but
@@ -462,8 +476,21 @@ t_review_changes_on_a_non_agent_branch_escalates_instead_of_dispatching_fix() {
   expect_call 'pr view 7 -R soodoh/example --json headRefName --jq *'
   expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
   expect_no_call '*agent-waiting*'
-  expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review requested changes on this PR, which is on skills-sync; fix only runs on agent/* branches: Looks good'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review requested changes on this PR, which is on skills-sync; fix only runs on issue branches (agent/<issue-number>-<slug>): Looks good'
   expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
+  expect_no_call 'workflow run *'
+}
+
+# #72: an agent/* branch with no issue number is refused by the fix gate too, so
+# a changes round on it goes to the owner, with no agent-waiting (the owner's
+# reply would dispatch a fix the gate refuses).
+t_review_changes_on_a_non_issue_agent_branch_escalates_instead_of_dispatching_fix() {
+  fixtures review-head-non-issue-agent review-rounds-below-max review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review requested changes on this PR, which is on agent/skills-sync; fix only runs on issue branches (agent/<issue-number>-<slug>): Looks good'
   expect_no_call 'workflow run *'
 }
 
@@ -488,7 +515,7 @@ t_review_unreadable_head_branch_warns_and_dispatches_fix() {
   fixtures review-head-unreadable review-dispatch-fix review-result
   run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
   expect_status 0
-  expect_stderr '::warning::could not read the head branch of PR #7; dispatching fix without checking it is an agent/* branch'
+  expect_stderr '::warning::could not read the head branch of PR #7; dispatching fix without checking it is an issue branch'
   expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
   expect_no_call 'pr edit *'
   expect_no_call 'pr comment *'
@@ -1563,6 +1590,56 @@ STUB
     expect_stderr '::error::drop-root.sh runs only on GitHub-hosted runners; *'
   done
   [[ ! -e "$CASE_DIR/sudo.log" ]] || fail "sudo ran: $(cat "$CASE_DIR/sudo.log")"
+}
+
+## Non-issue agent branches never get fix (#72)
+
+# gate.sh pr-fix: only an issue branch (agent/<issue-number>-<slug>) is fixed.
+t_gate_pr_fix_refuses_a_non_issue_agent_branch() {
+  local reason
+  for reason in review ci conflict owner ""; do
+    gate_case gate-pr-fix-non-issue "$reason"
+    expect_status 0
+    expect_output 'ok=false'
+    expect_output 'reason=PR #7 is on agent/skills-sync, not an issue branch (agent/<issue-number>-<slug>)'
+  done
+}
+
+t_is_issue_branch_matches_the_implement_branch_shape() {
+  local ref
+  # shellcheck source=../scripts/lib/common.sh
+  source "$ROOT/scripts/lib/common.sh"
+  for ref in agent/72-keep-the-fix-agent-off agent/1-x agent/12-; do
+    is_issue_branch "$ref" || fail "$ref should be an issue branch"
+  done
+  for ref in agent/skills-sync agent/72 agent/72x-foo agent/-72-foo skills-sync main feature/agent/72-foo xagent/72-foo ""; do
+    ! is_issue_branch "$ref" || fail "$ref should not be an issue branch"
+  done
+}
+
+t_ci_failure_skips_a_non_issue_agent_branch() {
+  fixtures # none: the script must not call gh at all
+  run scripts/ci-failure.sh DRY_RUN=1 REPO=soodoh/example HEAD_BRANCH=agent/skills-sync HEAD_SHA=deadbeef PR=7
+  expect_status 0
+  expect_stderr '::notice::agent/skills-sync is not an agent/<issue-number>-<slug> branch; no fix agent runs on it'
+  expect_no_output 'action=*'
+  [[ ! -s "$CASE_DIR/gh.log" ]] || fail "gh was called"
+  run scripts/ci-failure.sh REPO=soodoh/example HEAD_BRANCH=agent/skills-sync HEAD_SHA=deadbeef PR=7
+  expect_status 0
+  expect_no_output 'action=*'
+  [[ ! -s "$CASE_DIR/gh.log" ]] || fail "gh was called"
+}
+
+t_find_conflicts_skips_a_non_issue_agent_branch() {
+  fixtures find-conflicts-non-issue
+  run scripts/find-conflicts.sh "${conflict_env[@]}"
+  expect_status 0
+  expect_output 'conflicting='
+  expect_stderr 'PR #7 skipped: agent/skills-sync is not an agent/<issue-number>-<slug> branch, so no fix agent runs on it'
+  expect_no_call 'api *'
+  expect_no_call 'pr comment *'
+  expect_no_call 'pr edit *'
+  expect_no_call 'workflow run *'
 }
 
 if (($#)); then
