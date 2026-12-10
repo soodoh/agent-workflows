@@ -32,7 +32,7 @@ manual ──> smoke
 | `ci-failure.yml` | `workflow_run` of CI, failed, on `agent/*` | none | Dispatches `fix` (max 2 per PR), then escalates; skips PRs labelled `ready-for-human` or `agent-waiting` |
 | `unblock.yml` | `issues: closed`, daily schedule, or dispatch `task=sweep` | none | Dispatches `implement` for unblocked issues (3 per close, 5 per sweep), and `fix` with `reason=conflict` for agent PRs that conflict with their base (once per head commit, 2 attempts, then `ready-for-human`); skips PRs labelled `ready-for-human` or `agent-waiting` |
 | `retro.yml` | each run-notes comment, daily schedule, or dispatch `task=retro` | Opus, high (only when due) | `/retro` on the activity since the last retro once 10 run notes are pending or the oldest is 7 days old (dispatch always runs), files issues, then marks the notes it reviewed |
-| `pr-closed.yml` | `pull_request_target: closed` on a PR by the agent App | none | Closes the PR's issue (from `agent/<n>-…`): completed if merged; not planned, with a comment and the agent labels removed, if someone other than the App closed it unmerged. Otherwise the daily sweep would implement the issue again |
+| `pr-closed.yml` | `pull_request_target: closed` on a PR by the agent App | none | Removes `ready-for-human`, `agent-waiting` and `agent-working` from the closed PR (merged or not, even when its issue is already closed). Then closes the PR's issue (from `agent/<n>-…`): completed if merged; not planned, with a comment and the agent labels removed, if someone other than the App closed it unmerged. Otherwise the daily sweep would implement the issue again |
 | `smoke.yml` | dispatch `task=smoke` | Haiku | End-to-end setup check, results in the step summary |
 
 Follow-up stages start with `gh workflow run agents.yml --ref main` using an Agent App token. App-token events trigger workflows; `GITHUB_TOKEN` events don't, which is why the gate jobs use `GITHUB_TOKEN` for the `agent-working` claim (it must not start anything).
@@ -162,7 +162,7 @@ Sessions run with `--permission-mode bypassPermissions` on ephemeral GitHub runn
 This repo runs the same agents on itself through `.github/workflows/agents.yml`, a copy of the template whose implement job passes `auto-merge: false`. Retro issues filed here from the consumer repos get triaged, implemented and reviewed like anywhere else, but the owner merges or closes every PR:
 
 - `.github/CODEOWNERS` assigns everything to `@soodoh`, and the `Default` ruleset requires a code-owner approval and the `lint` check, so the Agent App can't merge. The owner merges with an approval or as an admin bypass.
-- Closing an agent PR unmerged closes its issue as not planned (`pr-closed`); merging closes it as completed.
+- Closing an agent PR unmerged closes its issue as not planned (`pr-closed`); merging closes it as completed. Either way `pr-closed` clears the PR's escalation labels (`ready-for-human`, `agent-waiting`, `agent-working`).
 - `AGENTS.md`, `docs/agents/` and the vendored skills (`.agents/skills`, `.claude/skills`, `skills-lock.json`) give the agents the same `/triage`, `/implement` and `/code-review` as the consumer repos. `AGENT_SETUP_COMMAND` is `none`; agents verify with `dev/lint.sh`.
 - Keep `agents.yml` in step with `templates/agents.yml` when the template changes.
 
