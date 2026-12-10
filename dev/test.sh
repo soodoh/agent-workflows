@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Regression tests for the guard scripts, run offline against dev/stub-gh.
+# Regression tests for the guard scripts, run offline against dev/stub-gh, and
+# the check of the repo's own prompt text (dev/check-prompt-paths.sh, which
+# installs a pinned yq into the cache on first use, via dev/yq-path.sh).
 #
 # Each case is a function named t_<name>. It runs in a subshell with a fresh
 # temp dir ($CASE_DIR) and gh log. A passing case prints `ok` and its name; a
@@ -37,6 +39,9 @@ else
   echo "dev/test.sh needs timeout or gtimeout (on macOS: brew install coreutils)" >&2
   exit 1
 fi
+# run sets HOME to the case's temp dir, so pass the real cache root through or
+# dev/yq-path.sh would download yq again in every case.
+CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 # Remove the current case's temp dir if the run is interrupted.
 trap '[[ -z "${CASE_DIR:-}" ]] || rm -rf "$CASE_DIR"' EXIT
 
@@ -48,13 +53,13 @@ fixtures() {
 }
 
 # run SCRIPT [NAME=VALUE...]: run SCRIPT with only these variables (plus PATH,
-# HOME, RUNNER_TEMP, GITHUB_STEP_SUMMARY and the stub's), with stdin from
+# HOME, XDG_CACHE_HOME, RUNNER_TEMP, GITHUB_STEP_SUMMARY and the stub's), with stdin from
 # /dev/null and a 60s timeout on the script run. Sets $status, and writes
 # $CASE_DIR/stdout and $CASE_DIR/stderr.
 run() {
   local script="$1"
   shift
-  env -i PATH="$CASE_DIR/bin:$PATH" HOME="$CASE_DIR" RUNNER_TEMP="$CASE_DIR/runner" \
+  env -i PATH="$CASE_DIR/bin:$PATH" HOME="$CASE_DIR" XDG_CACHE_HOME="$CACHE_HOME" RUNNER_TEMP="$CASE_DIR/runner" \
     GITHUB_STEP_SUMMARY="$CASE_DIR/summary" \
     STUB_GH_FIXTURES="${STUB_GH_FIXTURES:-}" STUB_GH_LOG="$CASE_DIR/gh.log" "$@" \
     "${timeout[@]}" "$ROOT/$script" </dev/null >"$CASE_DIR/stdout" 2>"$CASE_DIR/stderr"
@@ -700,6 +705,112 @@ t_find_conflicts_dry_run_logs_the_unresolved_count() {
   expect_stderr '#7 conflicts at abc123 after 0 unresolved rebase attempt(s): would fix'
   expect_no_call 'workflow run *'
   expect_no_call 'pr comment *'
+}
+
+## dev/check-prompt-paths.sh
+
+# prompt_paths LINE...: run the check on fixture prompt text, one line per
+# argument, written to $CASE_DIR/p.md, with the real allowlist.
+prompt_paths() {
+  printf '%s\n' "$@" >"$CASE_DIR/p.md"
+  run dev/check-prompt-paths.sh FILES="$CASE_DIR/p.md"
+}
+
+# expect_violations N: stdout holds exactly N violation lines.
+expect_violations() {
+  [[ "$(wc -l <"$CASE_DIR/stdout")" -eq "$1" ]] || fail "expected $1 violation lines, got: $(tr '\n' '|' <"$CASE_DIR/stdout")"
+}
+
+t_prompt_paths_pass_on_main_prompts() {
+  run dev/check-prompt-paths.sh
+  expect_status 0
+  expect_violations 0
+}
+
+# With nothing allowed, the real tree's known mentions are reported, so the case
+# above can't pass by scanning nothing (for example if yq returned no prompts).
+t_prompt_paths_scan_real_prompts() {
+  : >"$CASE_DIR/empty.txt"
+  run dev/check-prompt-paths.sh ALLOWLIST="$CASE_DIR/empty.txt"
+  expect_status 1
+  expect_output '.github/workflows/triage.yml: docs/agents/issue-tracker.md'
+  expect_output '.github/workflows/to-tickets.yml: docs/agents/issue-tracker.md'
+  expect_output '.github/workflows/retro.yml: CODING_STANDARDS.md'
+}
+
+t_prompt_paths_missing_allowlist_is_an_error() {
+  printf 'See GLOSSARY.md.\n' >"$CASE_DIR/p.md"
+  run dev/check-prompt-paths.sh ALLOWLIST="$CASE_DIR/nope.txt" FILES="$CASE_DIR/p.md"
+  expect_status 2
+  expect_stderr '*allowlist*missing*'
+}
+
+t_prompt_paths_flag_path_not_in_allowlist() {
+  prompt_paths 'Read docs/agents/workflow.md before you start.'
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: docs/agents/workflow.md"
+  expect_violations 1
+}
+
+t_prompt_paths_read_yaml_prompt_blocks() {
+  cat >"$CASE_DIR/w.yml" <<'YAML'
+on: workflow_call
+jobs:
+  call:
+    uses: ./.github/workflows/other.yml
+  agent:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo docs/agents/ignored.md
+      - with:
+          prompt: |
+            Follow docs/agents/issue-tracker.md.
+            Then read docs/agents/workflow.md.
+YAML
+  run dev/check-prompt-paths.sh FILES="$CASE_DIR/w.yml"
+  expect_status 1
+  expect_output "$CASE_DIR/w.yml: docs/agents/workflow.md"
+  expect_violations 1
+}
+
+t_prompt_paths_accept_root_files_flag_other_docs_agents() {
+  prompt_paths 'See GLOSSARY.md and CODING_STANDARDS.md.' 'Also see docs/agents/other.md.'
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: docs/agents/other.md"
+  expect_violations 1
+}
+
+t_prompt_paths_flag_root_file_missing_from_allowlist() {
+  printf 'docs/agents/domain.md\n' >"$CASE_DIR/allow.txt"
+  printf 'See GLOSSARY.md.\n' >"$CASE_DIR/p.md"
+  run dev/check-prompt-paths.sh ALLOWLIST="$CASE_DIR/allow.txt" FILES="$CASE_DIR/p.md"
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: GLOSSARY.md"
+}
+
+t_prompt_paths_accept_allowlisted_and_bare_directory() {
+  prompt_paths 'Follow docs/agents/issue-tracker.md and CODING_STANDARDS.md.' \
+    'Steering files: AGENTS.md, docs/agents/, .claude/.'
+  expect_status 0
+  expect_violations 0
+}
+
+t_prompt_paths_exempt_sentence_naming_automation_repo() {
+  prompt_paths 'This is the rule in the Verification section of docs/agents/workflow.md in soodoh/agent-workflows.'
+  expect_status 0
+}
+
+t_prompt_paths_second_sentence_does_not_exempt() {
+  prompt_paths 'Read docs/agents/workflow.md. The source is soodoh/agent-workflows.'
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: docs/agents/workflow.md"
+}
+
+t_prompt_paths_exemption_covers_only_its_sentence() {
+  prompt_paths 'Read docs/agents/workflow.md in soodoh/agent-workflows. Then read docs/agents/other.md.'
+  expect_status 1
+  expect_output "$CASE_DIR/p.md: docs/agents/other.md"
+  expect_violations 1
 }
 
 ## scripts/report-setup-failure.sh (#139)

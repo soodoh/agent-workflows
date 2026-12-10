@@ -1,0 +1,11 @@
+# Repo files that every consumer (soodoh/openfit, soodoh/openbudget and
+# soodoh/openstudy) has, which prompt text may name. See dev/check-prompt-paths.sh.
+#
+# Before adding a path, confirm it exists in each of the three consumers:
+#   gh api repos/soodoh/<repo>/contents/<path>
+# for openfit, openbudget and openstudy. One repo-relative path per line.
+docs/agents/issue-tracker.md
+docs/agents/triage-labels.md
+docs/agents/domain.md
+CODING_STANDARDS.md
+GLOSSARY.md
