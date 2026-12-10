@@ -1,0 +1,4 @@
+match: issue create -R soodoh/example --label needs-triage --title * --body-file *
+exit: 1
+stderr: GraphQL: Resource not accessible by integration (createIssue)
+---
