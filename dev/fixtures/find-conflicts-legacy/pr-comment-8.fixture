@@ -1,0 +1,3 @@
+match: pr comment 8 -R soodoh/example --body *
+---
+https://github.com/soodoh/example/pull/8#issuecomment-9
