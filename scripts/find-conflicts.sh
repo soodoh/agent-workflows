@@ -31,7 +31,7 @@
 # the owner, and every check (agent-review included) completed as SUCCESS,
 # NEUTRAL or SKIPPED. It runs `gh pr update-branch` (a merge, never a rebase) on
 # the lowest-numbered one and stops after the first success; the next merge
-# runs the sweep again. A failed update is a warning and the next candidate is
+# that closes an issue (or the daily sweep) runs it again. A failed update is a warning and the next candidate is
 # tried. The merge commit runs CI again; review.yml carries the passing
 # agent-review over to it when the PR's own diff is unchanged.
 #
@@ -140,7 +140,8 @@ done
 
 # behind_skip JSON: print why a BEHIND PR may not be updated yet, or nothing.
 # Only the latest run of each check counts: a workflow run superseded on the
-# same commit leaves a stale CANCELLED run beside the newer one.
+# same commit leaves a stale CANCELLED run beside the newer one. A queued run
+# has no startedAt yet and counts as the latest.
 behind_skip() {
   jq -r '
     def green: (.__typename == "CheckRun" and .status == "COMPLETED"
@@ -148,7 +149,7 @@ behind_skip() {
                or (.__typename == "StatusContext" and .state == "SUCCESS");
     def name: .name // .context;
     ([.statusCheckRollup // [] | group_by([.workflowName // "", name])[]
-      | max_by(.startedAt // "")]) as $checks
+      | max_by(.startedAt // "9999")]) as $checks
     | if .isDraft then "draft"
       elif .autoMergeRequest == null then "auto-merge is off"
       elif any($checks[]; name == "agent-review") | not then "no agent-review check"

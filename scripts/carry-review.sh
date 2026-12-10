@@ -9,7 +9,8 @@
 #                             posts the carried check run on HEAD_SHA.
 #
 # It carries over only when all of these hold; otherwise, or on any git or API
-# error, it prints carry=false and the full review runs:
+# error, it prints carry=false (a missing input exits 1 instead) and the full
+# review runs:
 #   - (compare) HEAD_SHA is a merge commit with exactly two parents
 #   - (compare) the second parent is an ancestor of origin/BASE_REF
 #   - (compare) the PR's own diff is unchanged: `git diff --raw --no-abbrev
@@ -57,12 +58,12 @@ is_sha() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
 compare() {
   require_env HEAD_SHA BASE_REF
   is_sha "$HEAD_SHA" || no_carry "head '$HEAD_SHA' is not a full commit SHA"
-  local base="origin/$BASE_REF" parents prev merged before after
+  local base="origin/$BASE_REF" line parents prev merged before after
   git rev-parse --verify -q "$base^{commit}" >/dev/null || no_carry "$base is not available"
   git rev-parse --verify -q "$HEAD_SHA^{commit}" >/dev/null || no_carry "$HEAD_SHA is not available"
 
-  parents="$(git rev-list --parents -n 1 "$HEAD_SHA")"
-  read -r -a parents <<<"$parents"
+  line="$(git rev-list --parents -n 1 "$HEAD_SHA")"
+  read -r -a parents <<<"$line"
   ((${#parents[@]} == 3)) || no_carry "$HEAD_SHA is not a merge commit with exactly two parents"
   prev="${parents[1]}"
   merged="${parents[2]}"
