@@ -3315,6 +3315,156 @@ t_ci_failure_requires_a_numeric_run_id_and_attempt() {
   [[ ! -s "$CASE_DIR/gh.log" ]] || fail "gh was called"
 }
 
+## PreToolUse push hooks (scripts/block-*-push.sh, scripts/lib/push-hook.sh; #241, #247)
+
+# run_hook SCRIPT DIR COMMAND [NAME=VALUE...]: run a PreToolUse hook like run
+# does, from DIR, with the hook JSON of a Bash call of COMMAND on stdin.
+run_hook() {
+  local script="$1" dir="$2" cmd="$3"
+  shift 3
+  jq -n --arg c "$cmd" '{hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c}}' >"$CASE_DIR/hook.json"
+  (cd "$dir" && env -i PATH="$CASE_DIR/bin:$PATH" HOME="$CASE_DIR" GIT_CONFIG_NOSYSTEM=1 \
+    STUB_GH_FIXTURES="${STUB_GH_FIXTURES:-}" STUB_GH_LOG="$CASE_DIR/gh.log" "$@" \
+    "${timeout[@]}" "$ROOT/$script" ${script_args[@]+"${script_args[@]}"} \
+    <"$CASE_DIR/hook.json" >"$CASE_DIR/stdout" 2>"$CASE_DIR/stderr")
+  status=$?
+}
+
+# marker CHAR: a conflict-marker run of seven CHARs, built at run time so this
+# file holds no marker line for dev/lint.sh to find.
+marker() { printf '%s%s%s%s%s%s%s' "$1" "$1" "$1" "$1" "$1" "$1" "$1"; }
+
+# hook_repo: a scratch repo at $CASE_DIR/repo with a tracked README.md, an
+# origin/main ref at its first commit and one branch commit on top of it.
+hook_repo() {
+  local repo="$CASE_DIR/repo"
+  git init -q "$repo"
+  printf 'title\n' >"$repo/README.md"
+  git -C "$repo" add README.md
+  git -C "$repo" -c user.name=t -c user.email=t@t commit -qm base
+  git -C "$repo" update-ref refs/remotes/origin/main HEAD
+  printf 'title\nmore\n' >"$repo/README.md"
+  git -C "$repo" -c user.name=t -c user.email=t@t commit -qam branch
+}
+
+# conflicted FILE: write FILE with all three kinds of marker line left in it.
+conflicted() {
+  printf '%s\n' title "$(marker '<') HEAD" ours "$(marker '=')" theirs "$(marker '>') main" >"$1"
+}
+
+t_is_git_push_matches_only_a_push_command() {
+  local cmd
+  # shellcheck source=../scripts/lib/push-hook.sh
+  source "$ROOT/scripts/lib/push-hook.sh"
+  for cmd in "git push" "git push --force-with-lease" "git -C repo push origin HEAD" \
+    "git commit -am x && git push" "make test; git push" $'git add -A\ngit push' "(git push)"; do
+    is_git_push "$cmd" || fail "should be a push: $cmd"
+  done
+  for cmd in 'git commit -m "fix git push"' "git pushd" "git status" "echo git push" "gh pr view 7" ""; do
+    ! is_git_push "$cmd" || fail "should not be a push: $cmd"
+  done
+}
+
+t_closed_pr_hook_blocks_a_push_to_a_merged_or_closed_pr() {
+  local pair
+  hook_repo
+  script_args=(7)
+  for pair in merged:MERGED closed:CLOSED; do
+    fixtures "pr-state-${pair%%:*}"
+    run_hook scripts/block-closed-pr-push.sh "$CASE_DIR/repo" "git push --force-with-lease"
+    expect_status 2
+    expect_stderr "PR #7 is ${pair#*:}: it merged or closed during this run. Stop here: push nothing*don't edit the PR body*run notes*"
+  done
+  expect_call_count 2 'pr view 7 --json state --jq .state'
+}
+
+t_closed_pr_hook_lets_a_push_to_an_open_pr_through() {
+  hook_repo
+  script_args=(7)
+  fixtures pr-state-open
+  run_hook scripts/block-closed-pr-push.sh "$CASE_DIR/repo" "git push"
+  expect_status 0
+  expect_call 'pr view 7 --json state --jq .state'
+  [[ ! -s "$CASE_DIR/stderr" ]] || fail "stderr is not empty"
+}
+
+t_closed_pr_hook_skips_other_commands_without_gh() {
+  hook_repo
+  script_args=(7)
+  fixtures pr-state-merged
+  run_hook scripts/block-closed-pr-push.sh "$CASE_DIR/repo" 'git commit -m "then git push"'
+  expect_status 0
+  [[ ! -s "$CASE_DIR/gh.log" ]] || fail "gh was called"
+}
+
+t_closed_pr_hook_fails_open_when_the_state_cant_be_read() {
+  hook_repo
+  script_args=(7)
+  fixtures pr-state-error
+  run_hook scripts/block-closed-pr-push.sh "$CASE_DIR/repo" "git push"
+  expect_status 0
+  expect_stderr 'block-closed-pr-push: could not read the state of PR #7; letting the push through unchecked.'
+}
+
+t_marker_hook_blocks_a_committed_marker() {
+  hook_repo
+  conflicted "$CASE_DIR/repo/README.md"
+  git -C "$CASE_DIR/repo" -c user.name=t -c user.email=t@t commit -qam resolved
+  fixtures # none: the hook makes no gh call
+  run_hook scripts/block-conflict-marker-push.sh "$CASE_DIR/repo" "git push --force-with-lease"
+  expect_status 2
+  expect_stderr 'Leftover merge-conflict marker lines on this branch (path:line):'
+  expect_stderr '  README.md:2'
+  expect_stderr '  README.md:4'
+  expect_stderr '  README.md:6'
+  expect_stderr "Remove them*run \`git push\` in a Bash call of its own*"
+}
+
+t_marker_hook_blocks_a_staged_marker_pushed_in_the_same_call() {
+  hook_repo
+  conflicted "$CASE_DIR/repo/README.md"
+  git -C "$CASE_DIR/repo" add README.md
+  fixtures
+  run_hook scripts/block-conflict-marker-push.sh "$CASE_DIR/repo" "git commit -am x && git push"
+  expect_status 2
+  expect_stderr '  README.md:2'
+}
+
+t_marker_hook_lets_whitespace_and_clean_branches_through() {
+  hook_repo
+  fixtures
+  run_hook scripts/block-conflict-marker-push.sh "$CASE_DIR/repo" "git push"
+  expect_status 0
+  [[ ! -s "$CASE_DIR/stderr" ]] || fail "a clean branch wrote to stderr"
+  printf 'title  \nmore\n' >"$CASE_DIR/repo/README.md"
+  git -C "$CASE_DIR/repo" -c user.name=t -c user.email=t@t commit -qam spaces
+  run_hook scripts/block-conflict-marker-push.sh "$CASE_DIR/repo" "git push"
+  expect_status 0
+  [[ ! -s "$CASE_DIR/stderr" ]] || fail "trailing whitespace wrote to stderr"
+}
+
+t_marker_hook_skips_other_commands() {
+  local cmd
+  hook_repo
+  conflicted "$CASE_DIR/repo/README.md"
+  git -C "$CASE_DIR/repo" -c user.name=t -c user.email=t@t commit -qam resolved
+  fixtures
+  for cmd in "git status" 'git commit -m "fix git push"'; do
+    run_hook scripts/block-conflict-marker-push.sh "$CASE_DIR/repo" "$cmd"
+    expect_status 0
+  done
+}
+
+t_marker_hook_fails_open_without_origin_main() {
+  hook_repo
+  git -C "$CASE_DIR/repo" update-ref -d refs/remotes/origin/main
+  conflicted "$CASE_DIR/repo/README.md"
+  fixtures
+  run_hook scripts/block-conflict-marker-push.sh "$CASE_DIR/repo" "git push"
+  expect_status 0
+  expect_stderr 'block-conflict-marker-push: could not find the merge base of origin/main and HEAD; letting the push through unchecked.'
+}
+
 # Case names on the command line may carry the t_ prefix or not. Check them all
 # before running any, so a typo fails at once instead of as a case failure.
 if (($#)); then

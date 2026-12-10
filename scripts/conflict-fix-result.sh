@@ -12,6 +12,8 @@
 # check-conflict.sh skips a hand-off only when it isn't behind, so a skipped
 # session means it wasn't. Fails if the PR can't be read, so the step goes red
 # rather than looking resolved.
+# The fix workflow doesn't run this when check-conflict.sh printed
+# mergeable=MERGEABLE and so skipped the session (#176).
 #
 # Environment:
 #   REPO, PR                         the pull request

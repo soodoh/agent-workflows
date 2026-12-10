@@ -71,7 +71,9 @@ jobs:
     needs: gate
     if: needs.gate.outputs.ok == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    # Setup, the session (capped at 50 minutes below) and the two short steps
+    # after it, with room for a slow setup. Was 150 before the session cap.
+    timeout-minutes: 70
     environment:
       name: agents
       deployment: false
@@ -107,14 +109,23 @@ jobs:
           proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
           setup-command: ${{ inputs.setup-command || vars.AGENT_SETUP_COMMAND || 'bun install --frozen-lockfile' }}
           block-stale-push: "true"
+          block-conflict-marker-push: "true"
 
       - name: Create the work branch
         env:
           BRANCH: ${{ needs.gate.outputs.branch }}
         run: git switch -c "$BRANCH"
 
+      # The session pushes, opens the PR and posts its run notes with the setup
+      # token, which expires an hour after agent-setup mints it and isn't
+      # refreshed. Setup took at most 2 minutes 22 seconds from the token mint
+      # to the session start in 232 recent runs (#166), so a 50-minute cap ends the session
+      # with the token still valid and margin for a slow setup. A session
+      # stopped here fails this step; the steps below still run (if: always()),
+      # and check-pr, which mints its own token, handles the missing PR.
       - name: Implement
         id: claude
+        timeout-minutes: 50
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         env:
           ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
@@ -129,6 +140,7 @@ jobs:
             /implement #${{ needs.gate.outputs.number }}
 
             You are on the branch `${{ needs.gate.outputs.branch }}`, created from main. Work only on this branch.
+            This session is stopped 50 minutes after it starts, because the token you push with expires soon after, and a stopped session loses the work it hasn't pushed. Run `date -u` now to note the start time, check it as you go, and leave enough time to push, open the PR and post your run notes before then.
             ${{ inputs.reason == 'owner-replied' && 'The owner replied to your earlier question on the issue. Read the latest comments and your handoff note, then continue from there.' || '' }}
 
             Before the final full test suite run at the end of `/implement`, run `git fetch origin main`. If main has moved, rebase onto `origin/main` and resolve conflicts (follow the repo's AGENTS.md for anything numbered, such as migrations), so that one full run covers the base you will push on.
@@ -164,7 +176,8 @@ jobs:
           token: ${{ steps.setup.outputs.token }}
 
   # Runs in its own job with a freshly minted token: the setup token expires
-  # an hour after it is minted, and a session can run longer than that. It runs
+  # an hour after it is minted, and the session alone may use 50 minutes of
+  # that (its cap, above). It runs
   # whenever the implement job's setup succeeded, whatever the session's outcome.
   check-pr:
     needs: [gate, implement]
