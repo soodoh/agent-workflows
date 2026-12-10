@@ -13,11 +13,11 @@
 - A workflow change can't be run from a PR: the consumers call `@main`. Say in the PR body how the owner can check it after merging, for example `gh workflow run agents.yml -R soodoh/<repo> -f task=smoke`, or which event will exercise it.
 - A claim in an issue, brief, spec or PR about how GitHub Actions, Claude Code / `claude-code-action`, or a GitHub API response behaves is a premise to check before anyone builds on it. Check it against the vendor docs or live read-only data (for example `gh pr view <n> --json statusCheckRollup` on a real consumer PR), and cite the source in the brief or PR body. If the check can't be done, the brief or PR body says the claim is unverified. This applies to triage, implement and fix runs. Facts already verified are in [actions-behaviour.md](actions-behaviour.md) (Actions) and [claude-code-and-github-api-behaviour.md](claude-code-and-github-api-behaviour.md) (Claude Code and the GitHub API); read them first.
   - For a question about how Actions behaves that the GitHub docs and `actions-behaviour.md` don't settle, if **the ticket already asks for `.github/` changes**, you may probe, because a probe workflow counts as editing `.github/`.
-  - Push a throwaway workflow that uses no secrets to an `agent/<n>-probe` branch, triggered by `on: push` for that branch. `workflow_dispatch` only works for workflows on the default branch.
-  - Don't open a PR from that branch, and delete the branch afterwards.
-  - Put the result table in the PR body, and add the fact with its evidence link to `actions-behaviour.md` in the same PR.
-  - If the ticket doesn't ask for `.github/` changes, don't probe. State the assumption and the open question in the PR body and file a follow-up.
-  - Triage can't push. When the ticket asks for `.github/` changes, triage names the open question in the agent brief for the implementer to probe. Otherwise triage notes the open question in the brief for the implementer to carry into the PR body and a follow-up.
+    - Push a throwaway workflow that uses no secrets to an `agent/<n>-probe` branch, triggered by `on: push` for that branch. `workflow_dispatch` only works for workflows on the default branch.
+    - Don't open a PR from that branch, and delete the branch afterwards.
+    - Put the result table in the PR body, and add the fact with its evidence link to `actions-behaviour.md` in the same PR.
+    - If the ticket doesn't ask for `.github/` changes, don't probe. State the assumption and the open question in the PR body and file a follow-up.
+    - Triage can't push. When the ticket asks for `.github/` changes, triage names the open question in the agent brief for the implementer to probe. Otherwise triage notes the open question in the brief for the implementer to carry into the PR body and a follow-up.
 - When reviewing, check any behaviour claim in the PR or its spec that cites no source, the same way you check any other premise.
 
 ## Pull requests

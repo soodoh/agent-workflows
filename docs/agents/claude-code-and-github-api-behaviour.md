@@ -4,7 +4,7 @@ Claude Code and GitHub API behaviour this repo depends on. A fact is admitted on
 
 ## Claude Code skill precedence
 
-**Fact.** When skills share a name, enterprise beats personal (`~/.claude/skills/`), and personal beats project (`.claude/skills/`). Plugin skills are namespaced (`/plugin:skill`), so they load alongside the others.
+**Fact.** When skills share a name, enterprise beats personal (`~/.claude/skills/`), and personal beats project (`.claude/skills/`). Plugin skills are namespaced (`/plugin:skill`), so they load alongside the others. The plugin clause comes from the #111 brief and is not in the quote below, which covers only the precedence order; treat it as unverified until quoted.
 
 **Source.**
 - The Claude Code skills docs, section "Resolve skills that share a name" (https://code.claude.com/docs/en/skills): *"Enterprise over personal, and personal over project. With `deploy` in both `~/.claude/skills/` and the project's `.claude/skills/`, `/deploy` runs the personal one."* Checked during triage of [#111](https://github.com/soodoh/agent-workflows/issues/111) on 2026-12-10.
