@@ -5,7 +5,8 @@
 # review and a new CI run, so a session on the old findings has nothing to add.
 # Compares the PR's current headRefOid with the head the gate job read when the
 # run started. Prints moved=true|false; the workflow skips the Fix session on
-# moved=true, and writes a notice and a step-summary line naming both SHAs.
+# moved=true. On a move, this script writes a notice and a step-summary line
+# naming both SHAs.
 #
 # Fails open, like check-conflict.sh: if the current head can't be read (a gh
 # error or an empty value), or the expected head is empty, it warns and prints
