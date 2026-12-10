@@ -39,16 +39,13 @@ fi
 
 # A PR the owner already holds is not ours to touch: no marker, no fix, no
 # second escalation.
-labels="$(jq -r '.labels[].name' <<<"$json")"
-for held in "$LABEL_HUMAN" "$LABEL_WAITING"; do
-  if has_label "$labels" "$held"; then
-    log "PR #$pr skipped: labelled $held, waiting on the owner"
-    summary "PR #$pr skipped: labelled $held, waiting on the owner"
-    out action skip
-    out pr "$pr"
-    exit 0
-  fi
-done
+if held="$(owner_hold "$(jq -r '.labels[].name' <<<"$json")")"; then
+  log "PR #$pr skipped: labelled $held, waiting on the owner"
+  summary "PR #$pr skipped: labelled $held, waiting on the owner"
+  out action skip
+  out pr "$pr"
+  exit 0
+fi
 
 attempts="$(ci_fix_attempts "$REPO" "$pr")"
 log "PR #$pr: $attempts earlier CI fix attempt(s)"

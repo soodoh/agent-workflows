@@ -93,6 +93,19 @@ is_spec() {
 # has_label LABELS_NEWLINE_LIST LABEL
 has_label() { grep -qxF -- "$2" <<<"$1"; }
 
+# owner_hold LABELS_NEWLINE_LIST: print the label that says the owner already
+# holds the PR (ready-for-human or agent-waiting) and return 0, or return 1.
+owner_hold() {
+  local label
+  for label in "$LABEL_HUMAN" "$LABEL_WAITING"; do
+    if has_label "$1" "$label"; then
+      printf '%s' "$label"
+      return 0
+    fi
+  done
+  return 1
+}
+
 # slugify TEXT: lowercase, dash-separated, at most 40 characters.
 slugify() {
   local s

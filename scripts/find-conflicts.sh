@@ -5,10 +5,12 @@
 # otherwise sit with auto-merge on and no CI, never merging.
 #
 # Attempts are marker comments (CONFLICT_FIX_MARKER plus the head SHA) that the
-# Agent App posts on the PR. A PR labelled ready-for-human or agent-waiting is
-# skipped: the owner already holds it. GitHub computes mergeability lazily: the sweep runs
+# Agent App posts on the PR. GitHub computes mergeability lazily: the sweep runs
 # right after a merge, when every open PR reads UNKNOWN, so it asks again for up
 # to about a minute before leaving a PR for the next run.
+#
+# A PR labelled ready-for-human or agent-waiting is skipped and reported: the
+# owner already holds it, so no marker, no fix and no second escalation.
 #
 # Environment:
 #   REPO           owner/name
@@ -46,12 +48,7 @@ for pr in $prs; do
   [[ "$(jq -r '.mergeable' <<<"$json")" == "UNKNOWN" ]] && log "#$pr: mergeability still UNKNOWN; left for the next run"
   [[ "$(jq -r '.mergeable' <<<"$json")" == "CONFLICTING" ]] || continue
   [[ "$(jq -r '.isDraft' <<<"$json")" == "false" ]] || continue
-  labels="$(jq -r '.labels[].name' <<<"$json")"
-  held=""
-  for label in "$LABEL_HUMAN" "$LABEL_WAITING"; do
-    if has_label "$labels" "$label"; then held="$label"; break; fi
-  done
-  if [[ -n "$held" ]]; then
+  if held="$(owner_hold "$(jq -r '.labels[].name' <<<"$json")")"; then
     log "PR #$pr skipped: labelled $held, waiting on the owner"
     skipped+=("#$pr ($held)")
     continue
