@@ -1,0 +1,3 @@
+match: pr view 7 -R soodoh/example --json state,headRefOid,author,labels
+---
+{"state": "OPEN", "headRefOid": "abc123", "author": {"login": "app/soodoh-agent"}, "labels": [{"name": "bug"}]}

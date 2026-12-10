@@ -44,3 +44,20 @@ Claude Code and GitHub API behaviour this repo depends on. A fact is admitted on
 
 **Source.**
 - GitHub docs, "About protected branches" (https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches): *"Required status checks must have a `successful`, `skipped`, or `neutral` status before collaborators can make changes to a protected branch."* Quoted by the [agent review of PR #208](https://github.com/soodoh/agent-workflows/pull/208) on 2026-12-10, which checked it against the page.
+
+## Listing workflow runs: `status` filters by conclusion, at most 1,000 per search
+
+**Fact.** `GET /repos/{owner}/{repo}/actions/workflows/{workflow_id}/runs` takes the workflow file name as `workflow_id`, and its `status` parameter filters by a run's status or its conclusion, on the server. With `created`, `status` and the other listed filters it returns at most 1,000 runs per search. `status=startup_failure` is not among the documented values, but it filters correctly.
+
+**Source.**
+- GitHub's REST docs, "List workflow runs for a workflow" (https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow): `workflow_id` is *"The ID of the workflow. You can also pass the workflow file name as a string."*; `status` *"Returns workflow runs with the check run `status` or `conclusion` that you specify. For example, a conclusion can be `success` or a status can be `in_progress`."*, and *"Can be one of: `completed`, `action_required`, `cancelled`, `failure`, `neutral`, `skipped`, `stale`, `success`, `timed_out`, `in_progress`, `queued`, `requested`, `waiting`, `pending`"*; and *"This endpoint will return up to 1,000 results for each search when using the following parameters: actor, branch, check_suite_id, created, event, head_sha, status."* Checked during triage of [#219](https://github.com/soodoh/agent-workflows/issues/219) on 2026-12-10, and again while implementing it the same day.
+- `startup_failure`: live read-only data on 2026-12-10. `status=startup_failure` on soodoh/openfit's `agents.yml` returned exactly its 5 `startup_failure` runs of 2026-12-09 (for example https://github.com/soodoh/openfit/actions/runs/48260239873), as recorded in the [#219 triage brief](https://github.com/soodoh/agent-workflows/issues/219), and `scripts/collect-retro.sh` listed the same 5 when run read-only against openfit while implementing #219.
+
+## Claude Agent SDK: `permission_denials` on the result message
+
+**Fact.** Every result message of the Claude Agent SDK (success and error variants) carries `permission_denials`, an array of `SDKPermissionDenial` objects, each with `tool_name`, `tool_use_id` and `tool_input` (an object), and optionally `auto_mode_unchecked`. It is the authoritative record of the session's denials.
+
+**Conditions.** That claude-code-action's `execution_file` holds this field on its result message, in this shape, is not yet seen in a real run: no execution file is uploaded. The action pushes every SDK message into the file and logs `permission_denials_count` from the same field.
+
+**Source.**
+- The Agent SDK TypeScript reference (https://code.claude.com/docs/en/agent-sdk/typescript): on both `SDKResultMessage` variants, *"`permission_denials: SDKPermissionDenial[];`"*; *"`type SDKPermissionDenial = { tool_name: string; tool_use_id: string; tool_input: Record<string, unknown>; auto_mode_unchecked?: "no_check_in_session" | "no_verdict"; };`"*; and, in the `SDKPermissionDeniedMessage` section, *"`permission_denials` on the result message is the authoritative record."* Checked during triage of [#254](https://github.com/soodoh/agent-workflows/issues/254) on 2026-12-10, and again while implementing it the same day.

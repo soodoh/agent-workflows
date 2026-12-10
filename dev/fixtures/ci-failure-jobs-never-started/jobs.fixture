@@ -1,0 +1,8 @@
+match: api --paginate repos/soodoh/example/actions/runs/111/attempts/*/jobs?per_page=100 --jq *
+---
+{"total_count": 4, "jobs": [
+  {"name": "skills drift", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000031849", "steps": [{"name": "Set up job", "conclusion": "success"}]},
+  {"name": "lint", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000031850", "steps": [{"name": "Set up job", "conclusion": "success"}]},
+  {"name": "docs", "status": "completed", "conclusion": "skipped", "runner_name": null, "steps": []},
+  {"name": "test (macOS bash 3.2)", "status": "completed", "conclusion": "cancelled", "runner_name": "", "runner_id": 0, "steps": []}
+]}

@@ -1,0 +1,6 @@
+match: api --paginate repos/soodoh/example/actions/workflows/agents.yml/runs?created=%3E%3D2026-12-03&status=failure&per_page=100 --jq *
+---
+{"total_count": 2, "workflow_runs": [
+  {"id": 5, "created_at": "2026-12-09T12:00:00Z", "event": "workflow_dispatch", "conclusion": "failure", "display_title": "implement #12", "html_url": "https://github.com/soodoh/example/actions/runs/5"},
+  {"id": 1, "created_at": "2026-12-03T00:00:05Z", "event": "issues", "conclusion": "failure", "display_title": "triage #9", "html_url": "https://github.com/soodoh/example/actions/runs/1"}
+]}
