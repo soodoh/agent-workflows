@@ -31,7 +31,11 @@
 # when carry=true. Stdout holds only these key=value lines: the check run's
 # response is discarded.
 set -Eeuo pipefail
-shopt -s inherit_errexit
+# inherit_errexit needs bash 4.4, and dev/test.sh runs this script under macOS's
+# bash 3.2. Without it, the ERR trap below (inherited through set -E) still
+# fails a command substitution, so the guard only keeps -e from being the one
+# that does it on newer bash.
+shopt -s inherit_errexit 2>/dev/null || true
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
