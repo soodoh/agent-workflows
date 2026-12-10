@@ -1,0 +1,4 @@
+match: pr update-branch 7 -R soodoh/example
+exit: 1
+stderr: GraphQL: refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission (updatePullRequestBranch)
+---
