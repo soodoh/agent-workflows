@@ -92,12 +92,13 @@ jobs:
     # The owner runs dev/test.sh on a Mac, where /bin/bash is 3.2. This job
     # keeps the scripts and tests bash 3.2 safe; the other checks stay in lint.
     runs-on: macos-latest
-    # The job takes 1-2 minutes, but this limit is much longer. The clock runs
-    # while the job waits for a runner, and macOS arm64 capacity is sometimes
-    # short. Observed waits come in steps of about 5 minutes, which fits
-    # GitHub retrying runner acquisition about every 5 minutes. A 15-minute
-    # limit cancelled the job before any step ran (#263). The steps below
-    # have their own, shorter limits, so a hang is still cut off early.
+    # The job runs in 1-2 minutes; the rest of this limit is for waiting for a
+    # runner. Three runs with a 15-minute limit were cancelled after exactly
+    # 15 minutes with no runner and no steps, so the wait seems to count
+    # against the limit. Observed waits come in steps of about 5 minutes,
+    # which fits GitHub retrying runner acquisition about every 5 minutes
+    # (see #263; both are inferred from run data, not from GitHub docs). The
+    # install and test steps have their own, shorter limits to cut off a hang.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
