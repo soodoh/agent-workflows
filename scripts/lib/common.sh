@@ -370,9 +370,9 @@ agent_app_slug() { printf '%s' "${AGENT_BOT%\[bot\]}"; }
 # Check-run title for a "changes" verdict; review_failures counts only these.
 REVIEW_CHANGES_TITLE="Changes requested by agent review"
 
-# owner_last_comment REPO NUMBER: created_at of the owner's latest conversation
+# owner_last_comment_at REPO NUMBER: created_at of the owner's latest conversation
 # comment on an issue or PR, or nothing if there is none.
-owner_last_comment() {
+owner_last_comment_at() {
   gh api --paginate "repos/$1/issues/$2/comments?per_page=100" \
     --jq ".[] | select((.user.login | ascii_downcase) == \"$(lower "$AGENT_OWNER")\") | .created_at" |
     tail -n 1
@@ -387,7 +387,7 @@ owner_last_comment() {
 review_failures() {
   local repo="$1" pr="$2" slug since sha total=0 n
   slug="$(agent_app_slug)"
-  since="$(owner_last_comment "$repo" "$pr")"
+  since="$(owner_last_comment_at "$repo" "$pr")"
   while read -r sha; do
     [[ -n "$sha" ]] || continue
     n="$(gh api "repos/$repo/commits/$sha/check-runs?check_name=agent-review&filter=all&per_page=100" \

@@ -170,7 +170,8 @@ jobs:
         run: '"$AGENT_WORKFLOWS_DIR/scripts/conflict-fix-result.sh"'
 
       # An owner reply that needed no code leaves the failed agent-review check
-      # on the head commit, and no push triggers a new review. A push does.
+      # on the head commit, and no push triggers a new review. A push does. A
+      # session that asked the owner again (agent-waiting) waits for the reply.
       - name: Re-review if the owner's reply pushed nothing
         if: always() && steps.setup.outcome == 'success' && inputs.reason == 'owner'
         env:
@@ -181,8 +182,11 @@ jobs:
         run: |
           # shellcheck source=/dev/null
           source "$AGENT_WORKFLOWS_DIR/scripts/lib/common.sh"
-          after="$(gh pr view "$NUMBER" -R "$REPO" --json headRefOid --jq .headRefOid)"
-          if [[ "$after" == "$BEFORE_SHA" ]]; then
+          pr="$(gh pr view "$NUMBER" -R "$REPO" --json headRefOid,labels)"
+          after="$(jq -r .headRefOid <<<"$pr")"
+          if hold="$(owner_hold "$(jq -r '.labels[].name' <<<"$pr")")"; then
+            summary "PR #$NUMBER is labelled $hold; not dispatching review."
+          elif [[ "$after" == "$BEFORE_SHA" ]]; then
             dispatch "$REPO" review "$NUMBER"
             summary "PR #$NUMBER is still at $after; dispatched review."
           else

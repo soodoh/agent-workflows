@@ -188,7 +188,7 @@ Sessions run with `--permission-mode bypassPermissions` on ephemeral GitHub runn
 
 ## Agents on this repo
 
-This repo runs the same agents on itself through `.github/workflows/agents.yml`, a copy of the template whose implement job passes `auto-merge: false` and whose review job passes `renovate-uses-exemption: false`. Retro issues filed here from the consumer repos get triaged, implemented and reviewed like anywhere else, but the owner merges or closes every PR:
+This repo runs the same agents on itself through `.github/workflows/agents.yml`, a copy of the template whose implement and respond jobs pass `auto-merge: false` and whose review job passes `renovate-uses-exemption: false`. Retro issues filed here from the consumer repos get triaged, implemented and reviewed like anywhere else, but the owner merges or closes every PR:
 
 - `.github/CODEOWNERS` assigns everything to `@soodoh`, and the `Default` ruleset requires a code-owner approval and the `lint` check, so the Agent App can't merge. The owner merges with an approval or as an admin bypass.
 - Closing an agent PR unmerged closes its issue as not planned (`pr-closed`); merging closes it as completed. Either way `pr-closed` clears the PR's escalation labels (`ready-for-human`, `agent-waiting`, `agent-working`).
