@@ -29,6 +29,15 @@ jobs:
   unblock:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # One sweep per repo at a time. Both scripts check, then act (post a
+    # marker and dispatch, escalate), so concurrent sweeps from a burst of
+    # issue closes would act twice on the same issue or PR. Queued sweeps see
+    # what the one before them left. Never cancel: a cancelled sweep can leave
+    # a marker posted with no dispatch. Keep the name different from any group
+    # the caller uses, or the two deadlock.
+    concurrency:
+      group: agent-unblock-${{ github.repository }}
+      queue: max
     environment:
       name: agents
       deployment: false
