@@ -71,6 +71,6 @@ unset_args=(
 # Not covered: gh also detects "pi" when PATH contains /.pi/agent. Removing it
 # would change PATH for the command, so the wrapper leaves it alone.
 
-# The assignment goes after the -u options: GNU env stops reading options at the
-# first NAME=VALUE.
+# The assignment goes after the -u options: env stops reading options at the
+# first NAME=VALUE and would run "-u" as the command.
 exec env "${unset_args[@]}" AGENT_GH_WRAPPED="$$" "$real" "$@"
