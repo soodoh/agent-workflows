@@ -22,9 +22,12 @@
 #   4. Turns on "Allow auto-merge", which agent PRs rely on.
 #   5. Prints the secrets to add to the `agents` environment (it never sets them).
 #   6. With --ruleset: in the ruleset named "Default", adds the `agent-review`
-#      required check (pinned to the Agent App) next to the existing checks, and
-#      a pull_request rule (0 approvals, code-owner review, dismiss stale
-#      reviews). Keeps the other rules and the bypass actors as they are.
+#      required check (pinned to the Agent App) next to the existing checks.
+#      Adds a pull_request rule (0 approvals, code-owner review, dismiss stale
+#      reviews) if there is none; otherwise turns on code-owner review and
+#      stale-review dismissal in each existing pull_request rule and keeps
+#      every other setting in it. Keeps the other rules and the bypass actors
+#      as they are.
 set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
@@ -241,7 +244,6 @@ if ((do_ruleset)); then
       bypass_actors: (.bypass_actors // []),
       rules: (
         (.rules // [])
-        | map(select(.type != "pull_request"))
         | (if any(.[]; .type == "required_status_checks") then . else . + [{
             type: "required_status_checks",
             parameters: {strict_required_status_checks_policy: false, required_status_checks: []}
@@ -253,7 +255,11 @@ if ((do_ruleset)); then
           else . end)
         | (if any(.[]; .type == "deletion") then . else . + [{type: "deletion"}] end)
         | (if any(.[]; .type == "non_fast_forward") then . else . + [{type: "non_fast_forward"}] end)
-        | . + [pr_rule]
+        | (if any(.[]; .type == "pull_request") then
+            map(if .type == "pull_request" then
+                  .parameters += {require_code_owner_review: true, dismiss_stale_reviews_on_push: true}
+                else . end)
+          else . + [pr_rule] end)
       )
     }' <<<"$current")"
   diff <(jq -S . <<<"$current" | jq -S '{name, target, enforcement, conditions, bypass_actors, rules}') \

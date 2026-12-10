@@ -67,6 +67,10 @@ inputs:
     description: Command that installs the repo's dependencies after Bun is set up from package.json. "none" skips Bun and the command.
     default: bun install --frozen-lockfile
 
+  pr:
+    description: PR number. When set, the PR's state is read with the App token before checkout, and a PR that is not open skips the checkout, git identity, Bun setup and dependency install and sets the pr-open output to false. Empty skips the check.
+    default: ""
+
   block-stale-push:
     description: Add a PreToolUse hook that blocks git push while origin/main has commits HEAD lacks (scripts/block-stale-push.sh). Only implement sets it.
     default: "false"
@@ -93,6 +97,9 @@ outputs:
   bun-path:
     description: Bun executable installed for the repo, or empty when setup was skipped.
     value: ${{ steps.bun.outputs.bun-path }}
+  pr-open:
+    description: "false when the pr input names a PR that is merged or closed; empty when no PR was checked, \"true\" otherwise."
+    value: ${{ steps.pr-state.outputs.open }}
 
 runs:
   using: composite
@@ -231,7 +238,9 @@ runs:
         # Only these models can be selected, by flag, setting, alias or subagent.
         # A -p session ends when the model stops, and background commands and
         # subagents die with it, so everything runs in the foreground (Monitor
-        # can't be made to) with 30 minutes for slow checks such as e2e.
+        # can't be made to). A Bash call with no timeout stops after 10 minutes, so a
+        # hung command costs at most that; slow checks such as e2e pass a timeout of
+        # up to 30 minutes.
         sudo mkdir -p /etc/claude-code
         sudo tee /etc/claude-code/managed-settings.json >/dev/null <<'EOF'
         {
@@ -242,7 +251,7 @@ runs:
           "permissions": { "deny": ["Workflow", "Monitor"] },
           "env": {
             "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
-            "BASH_DEFAULT_TIMEOUT_MS": "1800000",
+            "BASH_DEFAULT_TIMEOUT_MS": "600000",
             "BASH_MAX_TIMEOUT_MS": "1800000",
             "DISABLE_AUTOUPDATER": "1",
             "DISABLE_TELEMETRY": "1",
@@ -278,13 +287,27 @@ runs:
           echo "AGENT_WORKFLOWS_DIR=$root"
         } >>"$GITHUB_ENV"
         echo "$root/scripts" >>"$GITHUB_PATH"
+        # A gh wrapper that hides gh's "gh event listen" hint; it goes ahead of the system gh.
+        echo "$root/bin" >>"$GITHUB_PATH"
         {
           echo "prompt-file=$root/prompts/unattended.md"
           echo "scripts-dir=$root/scripts"
         } >>"$GITHUB_OUTPUT"
 
+    - name: Check the PR is still open
+      id: pr-state
+      if: inputs.pr != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.token.outputs.token }}
+        REPO: ${{ github.repository }}
+        NUMBER: ${{ inputs.pr }}
+      run: |
+        # The script writes its outputs to $GITHUB_OUTPUT itself.
+        "$GITHUB_ACTION_PATH/../../../scripts/pr-open.sh"
+
     - name: Check out the repository
-      if: inputs.checkout == 'true'
+      if: inputs.checkout == 'true' && steps.pr-state.outputs.open != 'false'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         token: ${{ steps.token.outputs.token }}
@@ -294,7 +317,7 @@ runs:
         persist-credentials: true
 
     - name: Set the repository git identity
-      if: inputs.checkout == 'true'
+      if: inputs.checkout == 'true' && steps.pr-state.outputs.open != 'false'
       shell: bash
       env:
         NAME: ${{ steps.identity.outputs.bot-name }}
@@ -305,7 +328,7 @@ runs:
 
     - name: Set up Bun
       id: setup-bun
-      if: inputs.checkout == 'true' && inputs.setup-command != 'none' && inputs.setup-command != ''
+      if: inputs.checkout == 'true' && steps.pr-state.outputs.open != 'false' && inputs.setup-command != 'none' && inputs.setup-command != ''
       uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       with:
         bun-version-file: package.json

@@ -1,0 +1,3 @@
+match: issue view 12 -R soodoh/example --json state --jq .state
+---
+{"state": "OPEN"}

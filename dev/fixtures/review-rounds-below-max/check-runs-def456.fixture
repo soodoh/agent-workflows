@@ -1,0 +1,3 @@
+match: api repos/soodoh/example/commits/def456/check-runs?check_name=agent-review&filter=all&per_page=100 --jq *
+---
+{"total_count": 1, "check_runs": [{"app": {"slug": "soodoh-agent"}, "conclusion": "cancelled"}]}

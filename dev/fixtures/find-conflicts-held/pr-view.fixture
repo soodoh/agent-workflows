@@ -1,0 +1,3 @@
+match: pr view 7 -R soodoh/example --json mergeable,headRefOid,baseRefName,isDraft,labels
+---
+{"mergeable": "CONFLICTING", "headRefOid": "abc123", "baseRefName": "main", "isDraft": false, "labels": [{"name": "agent-waiting"}]}

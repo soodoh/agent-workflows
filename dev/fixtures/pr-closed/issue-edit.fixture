@@ -1,0 +1,1 @@
+match: issue edit 12 -R soodoh/example --remove-label *

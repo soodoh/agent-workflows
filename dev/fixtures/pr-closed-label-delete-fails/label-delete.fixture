@@ -1,0 +1,4 @@
+match: api -X DELETE repos/soodoh/example/issues/9/labels/ready-for-human
+exit: 1
+stderr: HTTP 403: Resource not accessible by integration
+---
