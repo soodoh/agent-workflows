@@ -21,14 +21,25 @@
 #      script. If the install fails it warns, and the session gets no Docker.
 #   4. Stop the rootful Docker daemon and its socket. Leaving the docker group
 #      is not enough: running processes keep the group they started with.
-#   5. Delete every sudoers drop-in with a NOPASSWD rule, and fail if
+#   5. Lock the runner install (lib/runner-lock.sh): everything under the
+#      highest renamable directory above the worker's install and above its
+#      externals (~/actions-runner and /opt/runner-cache on the hosted images)
+#      becomes root-owned, except _diag, and each of those two directories is
+#      bind-mounted read-only over itself. The runner's credential files become
+#      root:root 600, and the setuid-root FUSE mount helpers lose their setuid
+#      bit. Otherwise the session could change an assembly the worker loads
+#      later, or the node binary it starts for later steps and post steps, and
+#      run code next to the job's secrets.
+#   6. Delete every sudoers drop-in with a NOPASSWD rule, and fail if
 #      /etc/sudoers itself has one.
 # Then check from the runner user that sudo, the rootful Docker socket, the
-# ptrace_scope and the core dump setting are as above, and exit 1 if any isn't,
-# so no session starts with root.
+# ptrace_scope, the core dump setting and the runner install lock are as above,
+# and exit 1 if any isn't, so no session starts with root or with a writable
+# runner install.
 #
 # Root work in a consumer repo belongs in AGENT_SETUP_COMMAND, which runs
-# before this script.
+# before this script. Nothing may write to the runner install or its externals
+# after this script.
 #
 # It refuses to run anywhere but a GitHub-hosted runner: elsewhere it would
 # delete the machine's own passwordless sudo rules. Don't dry-run it locally.
@@ -36,10 +47,13 @@
 # Environment:
 #   GITHUB_ACTIONS      must be true (set by Actions)
 #   RUNNER_ENVIRONMENT  must be github-hosted (set by Actions)
-# Needs curl and tar, and network access to download.docker.com for step 3.
+# Needs curl and tar, and network access to download.docker.com for step 3;
+# ps, find and mount for step 5.
 set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+# shellcheck source=lib/runner-lock.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/runner-lock.sh"
 
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] ||
   die "drop-root.sh runs only on GitHub-hosted runners; it deletes the machine's passwordless sudo rules"
@@ -108,6 +122,9 @@ else
     fi
   done
 
+  runner_paths || die "could not find the Runner.Worker this step runs under, or its externals"
+  runner_lock || die "could not lock the runner install"
+
   if sudo grep -Eq '^[^#]*NOPASSWD' /etc/sudoers; then
     die "/etc/sudoers itself grants passwordless sudo; not removing it"
   fi
@@ -138,5 +155,13 @@ if [[ "$(cat /proc/sys/kernel/core_pattern)" != '|/bin/false' ]]; then
   warn "core dumps are still written ($(cat /proc/sys/kernel/core_pattern))"
   fail=1
 fi
-((fail == 0)) || die "could not drop root before the session"
+if ! runner_paths; then
+  warn "could not find the Runner.Worker this step runs under, or its externals"
+  fail=1
+elif ! lock_out="$(runner_lock_checks)"; then
+  sed -n 's/^bad /::warning::/p' <<<"$lock_out" >&2
+  fail=1
+fi
+((fail == 0)) || die "could not drop root and lock the runner install before the session"
 log "Dropped root: sudo and the rootful Docker socket fail, ptrace_scope=$scope, core dumps are discarded."
+log "Locked the runner install: ${LOCK_POINTS[*]} are read-only to the session."
