@@ -1,0 +1,1 @@
+match: api -X DELETE repos/soodoh/example/issues/9/labels/*

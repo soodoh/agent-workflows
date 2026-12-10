@@ -42,6 +42,7 @@ jobs:
       ok: ${{ steps.gate.outputs.ok }}
       model: ${{ steps.gate.outputs.model }}
       head_ref: ${{ steps.gate.outputs.head_ref }}
+      head_sha: ${{ steps.gate.outputs.head_sha }}
       number: ${{ steps.gate.outputs.number }}
     steps:
       - uses: soodoh/agent-workflows/.github/actions/tools@main
@@ -96,10 +97,13 @@ jobs:
           proxy-base-url: ${{ vars.AGENT_PROXY_BASE_URL }}
           proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
           ref: ${{ needs.gate.outputs.head_ref }}
+          # The PR may have merged or closed while this run waited in the queue.
+          pr: ${{ needs.gate.outputs.number }}
           setup-command: ${{ inputs.setup-command || vars.AGENT_SETUP_COMMAND || 'bun install --frozen-lockfile' }}
 
       - name: Fix
         id: claude
+        if: steps.setup.outputs.pr-open != 'false'
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         env:
           ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
@@ -113,8 +117,10 @@ jobs:
           prompt: |
             You are on the branch `${{ needs.gate.outputs.head_ref }}` of PR #${{ needs.gate.outputs.number }}, which you opened earlier. Read the PR and the issue it closes first: `gh pr view ${{ needs.gate.outputs.number }} --comments`.
 
-            ${{ inputs.reason == 'review' && 'The agent review asked for changes. Its findings are in the latest PR comment that starts with "## Agent review". Address each finding, or reply on the PR explaining why one should not change.' || '' }}
-            ${{ inputs.reason == 'ci' && 'CI failed on the head of this branch. Find the failed run with `gh run list --branch "$(git branch --show-current)" --status failure --limit 3`, read the failures with `gh run view <run-id> --log-failed`, reproduce them locally, and fix the cause. Do not skip, disable or weaken tests or checks to make CI pass.' || '' }}
+            Before you reproduce failures, address findings or run any checks, run `git fetch origin main`. If `origin/main` is not an ancestor of `HEAD` (`git merge-base --is-ancestor origin/main HEAD` fails), rebase onto `origin/main`, so the checks run against the base you will push on. Resolve each conflict keeping both changes, and follow the repo's AGENTS.md for anything numbered, such as migrations. Then do the work below.
+
+            ${{ inputs.reason == 'review' && 'The agent review asked for changes. Its findings are in the latest PR comment that starts with "## Agent review". If the comment has a "## Previous findings" section, skip the findings it marks resolved. Address the new findings and the previous findings not marked resolved, or reply on the PR explaining why a finding should not change.' || '' }}
+            ${{ inputs.reason == 'ci' && 'CI failed on the head of this branch. Find the failed run with `gh run list --branch "$(git branch --show-current)" --status failure --limit 3`, read the failures with `gh run view <run-id> --log-failed`, reproduce them locally on the rebased branch, and fix the cause. If the failure no longer reproduces after the rebase, still run the checks, push the rebased branch with `git push --force-with-lease`, and say so in your run notes. Do not skip, disable or weaken tests or checks to make CI pass.' || '' }}
             ${{ inputs.reason == 'owner' && 'The owner replied on this PR. Read the latest comments and your handoff note, then do what the owner asked.' || '' }}
             ${{ inputs.reason == 'conflict' && 'This PR conflicts with main, usually because a sibling PR merged first. Run `git fetch origin main` and rebase onto `origin/main`. Resolve each conflict keeping both changes, and follow the repo''s AGENTS.md for anything numbered, such as migrations. Then run the checks again.' || '' }}
 
@@ -134,3 +140,14 @@ jobs:
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: '"$AGENT_WORKFLOWS_DIR/scripts/session-summary.sh"'
+
+      - name: Hand the PR to the owner if the conflict fix pushed nothing
+        if: always() && inputs.reason == 'conflict' && steps.setup.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ steps.setup.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.gate.outputs.number }}
+          HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
+          OUTCOME: ${{ steps.claude.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: '"$AGENT_WORKFLOWS_DIR/scripts/conflict-fix-result.sh"'

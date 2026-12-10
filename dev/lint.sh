@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Run the CI checks locally: shellcheck, actionlint and zizmor, at the versions
-# pinned in .github/workflows/ci.yml. Installs actionlint into a cache directory
-# (checksum verified) when the right version isn't on PATH; zizmor runs through
-# pipx or uvx. Pass GH_TOKEN to enable zizmor's online audits.
+# Run the CI checks locally: shellcheck, a check that the scripts are committed
+# executable, actionlint and zizmor, at the versions pinned in
+# .github/workflows/ci.yml, then the dev/test.sh regression tests.
+# Installs actionlint into a cache directory (checksum verified) when the right
+# version isn't on PATH; zizmor runs through pipx or uvx. Pass GH_TOKEN to enable
+# zizmor's online audits.
 #
 # Usage: dev/lint.sh [shellcheck]
 # With no argument it runs every check. The "shellcheck" argument runs only that
-# check; CI's shellcheck step calls it, so the file list below is the only one.
+# check and the file-mode check; CI's step of that name calls it, so the file
+# list below is the only one.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -17,7 +20,28 @@ case "${1-}" in
 esac
 
 echo "shellcheck"
-shellcheck scripts/*.sh scripts/lib/*.sh dev/*.sh bin/gh
+shellcheck scripts/*.sh scripts/lib/*.sh dev/*.sh dev/stub-gh bin/gh
+
+# Scripts that are run directly must be 100755 in the index, which is what gets
+# committed and checked out. scripts/lib/*.sh is sourced, so it is exempt: the
+# :(glob) pathspecs stop "*" at "/", leaving scripts/lib/ out.
+echo "file modes"
+not_executable=()
+checked=0
+# Each line is "<mode> <sha> <stage><TAB><path>".
+while IFS=$' \t' read -r file_mode _ _ file; do
+  checked=$((checked + 1))
+  [[ "$file_mode" == 100755 ]] || not_executable+=("$file")
+done < <(git ls-files -s -- ':(glob)scripts/*.sh' ':(glob)dev/*.sh' dev/stub-gh bin/gh)
+# A failed git ls-files in the process substitution above isn't seen by set -e.
+((checked > 0)) || { echo "file modes: git ls-files listed no scripts" >&2; exit 1; }
+if ((${#not_executable[@]})); then
+  echo "not executable in the git index (mode must be 100755):" >&2
+  printf '  %s\n' "${not_executable[@]}" >&2
+  echo "fix: git update-index --chmod=+x <path>, or chmod +x <path> then git add <path>" >&2
+  exit 1
+fi
+
 [[ "$mode" == all ]] || exit 0
 
 ci=.github/workflows/ci.yml
@@ -61,3 +85,6 @@ else echo "zizmor needs pipx or uvx" >&2; exit 1; fi
 online=(--offline)
 [[ -z "${GH_TOKEN:-}" ]] || online=()
 "${run[@]}" ${online[@]+"${online[@]}"} .github/workflows .github/actions templates/agents.yml
+
+echo "test"
+dev/test.sh

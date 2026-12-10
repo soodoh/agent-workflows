@@ -119,11 +119,6 @@ same_repo() {
   same_login "$head" "$repo"
 }
 
-# pr_author_login JSON: gh reports App authors as "app/<slug>"; normalise to "<slug>[bot]".
-pr_author_login() {
-  jq -r '.author.login | if startswith("app/") then (.[4:] + "[bot]") else . end' <<<"$1"
-}
-
 gate_pr_review() {
   local repo="$1" number="$2" json author kind base
   check_number "$number"
@@ -132,7 +127,7 @@ gate_pr_review() {
   [[ "$(jq -r '.state' <<<"$json")" == "OPEN" ]] || refuse "PR #$number is not open"
   [[ "$(jq -r '.isDraft' <<<"$json")" == "false" ]] || refuse "PR #$number is a draft"
   same_repo "$repo" "$json" || refuse "PR #$number comes from a fork"
-  author="$(pr_author_login "$json")"
+  author="$(normalize_login "$(jq -r '.author.login' <<<"$json")")"
   if is_agent_bot "$author"; then
     kind=agent
   elif is_renovate "$author"; then
@@ -161,7 +156,7 @@ gate_pr_fix() {
   json="$(pr_json "$repo" "$number")"
   [[ "$(jq -r '.state' <<<"$json")" == "OPEN" ]] || refuse "PR #$number is not open"
   same_repo "$repo" "$json" || refuse "PR #$number comes from a fork"
-  author="$(pr_author_login "$json")"
+  author="$(normalize_login "$(jq -r '.author.login' <<<"$json")")"
   is_agent_bot "$author" || refuse "PR #$number is by $author, not $AGENT_BOT"
   head="$(jq -r '.headRefName' <<<"$json")"
   [[ "$head" == agent/* ]] || refuse "PR #$number is on $head, not an agent/* branch"
@@ -176,6 +171,7 @@ gate_pr_fix() {
     done < <(closing_issues "$repo" "$number" || true)
   fi
   out head_ref "$head"
+  out head_sha "$(jq -r '.headRefOid' <<<"$json")"
   out base_ref "$(jq -r '.baseRefName' <<<"$json")"
   out model "$model"
   out ok true

@@ -1,0 +1,6 @@
+match: api --paginate repos/soodoh/example/issues/7/comments?per_page=100 --jq *
+---
+[
+ {"user": {"login": "soodoh-agent[bot]"}, "body": "<!-- agent:conflict-fix --> 111aaa base=aaa1111\nattempt 1 of 2."},
+ {"user": {"login": "soodoh-agent[bot]"}, "body": "<!-- agent:conflict-fix --> 222bbb base=bbb2222\nattempt 2 of 2."}
+]

@@ -107,11 +107,15 @@ jobs:
 
             This run is unattended. ${{ inputs.reason != 'owner-replied' && 'This is the first pass. Do steps 1 to 3, then do step 4 ("Quiz the user") by posting the numbered breakdown as a comment on the spec and following the unattended rules for asking. Do not publish any tickets in this run.' || 'This is a later pass: the owner replied to your draft breakdown on the spec. Read the comments since your draft. If the owner approved the breakdown (with or without small edits), publish it now (step 5). If the owner asked for changes, revise the draft, post it again and wait as before, without publishing.' }}
 
+            When you draft the breakdown:
+            - Besides logical dependencies, find tickets that will edit the same files or make the same one-way decision (a format or version bump, a migration, a shared contract or schema). Chain each such group in dependency order (a ticket that another needs comes first, whatever its T-number). Every ticket after the first is blocked by the one before it, so only one of them is startable at a time. Tickets that share nothing stay unchained. Use one order for the whole breakdown, and check that no path of blocking edges, logical or chain, leads from a ticket back to itself. Don't chain the migrate batches of an expand-contract refactor: each is blocked only by the expand ticket, so they run in parallel.
+            - Give the reason on the ticket's "Blocked by" line, for example "T2 (same backup-format files)", so the owner approves the edges with the breakdown. Keep the ticket's logical blockers too; the chain edge is an addition. On publish, create these edges like any other.
+            - Number the proposed tickets T1, T2 and so on, never `#1`: GitHub links `#N` to existing issues.
+
             When you publish:
             - Create the tickets in dependency order as sub-issues of #${{ needs.gate.outputs.number }}, following docs/agents/issue-tracker.md.
-            - Add every native blocking edge before you label a ticket. Add `ready-for-agent` to each ticket last, after its edges exist, because the label starts the implementer.
+            - Add every native blocking edge before you label a ticket. Add `ready-for-agent` to each ticket last, after its edges exist, because the label starts the implementer. For each ticket that has blockers, read back `gh api repos/<owner>/<repo>/issues/<n> --jq .issue_dependencies_summary.blocked_by` before you label it, until it is at least the number of open blockers you added: the count can lag the edge by a few seconds, so re-read every few seconds for up to about a minute. If the count never shows up, leave that ticket unlabelled, list it in your comment on the spec, and note it in your run notes.
             - Add `model:opus` to tickets whose work is complex.
-            - In the draft, number the proposed tickets T1, T2 and so on, never `#1`: GitHub links `#N` to existing issues.
             - Don't change the spec's labels, body or state.
             - Comment on the spec with the list of tickets you created.
           claude_args: >-
