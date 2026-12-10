@@ -14,7 +14,7 @@
 #   RENOVATE_USES_EXEMPT true | false (default false; review.yml always sets it from
 #                        its input, which defaults to true). When true, a passing
 #                        Renovate PR whose only changes under PROTECTED_PATHS are
-#                        `uses:` lines skips the protected-paths override
+#                        `uses:` ref bumps skips the protected-paths override
 #   GH_TOKEN             Agent App token: pull_requests, issues, checks and actions write
 set -euo pipefail
 # shellcheck source=lib/common.sh
@@ -30,12 +30,15 @@ set -f
 prefixes=($PROTECTED_PATHS)
 set +f
 
-# True when every changed file under a protected prefix is a modified file whose
-# added and removed lines are all `uses:` lines (a key alone or a list item,
-# optionally followed by a `# ...` comment), as in a Renovate action bump. The
-# diff decides, not the model. Fails closed: a protected file with no patch
-# (binary, too large, pure rename), a rename, or any error reading the files
-# returns false.
+# True when every changed file under a protected prefix is a modified file that
+# only bumps `uses:` refs, as in a Renovate action bump. In each such file every
+# removed `uses:` line pairs with one added `uses:` line for the same
+# `owner/repo[/path]` (same indentation and key or list-item form); only the
+# `@ref` and a trailing `# ...` comment may differ. Any other changed line, an
+# added or removed step, or a swapped action is not a bump. The diff decides, not
+# the model. Fails closed: a protected file with no patch (binary, too large, pure
+# rename), a rename, a `uses:` value with no `@ref`, or any error reading the
+# files returns false.
 renovate_uses_only() {
   local pages
   pages="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[]' | jq -s '.')" || return 1
@@ -43,13 +46,15 @@ renovate_uses_only() {
   # agree on the tokens whatever whitespace separates them.
   jq -e '
     $ARGS.positional as $p
-    | "^[+-]\\s*(-\\s+)?uses:\\s+[^\\s#]+(\\s+#.*)?$" as $uses
-    | [.[] | select(.filename as $f | any($p[]; . as $x | $f | startswith($x)))] as $protected
+    | "^(?<sign>[+-])(?<head>\\s*(?:-\\s+)?uses:\\s+[^\\s#@]+)@[^\\s#]+(?:\\s+#.*)?$" as $uses
+    | def bump:
+        (.patch | split("\n") | map(select(test("^[+-]")))) as $changed
+        | ($changed | all(.[]; test($uses)))
+          and ($changed | map(capture($uses)) | group_by(.head)
+               | all(.[]; (map(select(.sign == "+")) | length) == (map(select(.sign == "-")) | length)));
+      [.[] | select(.filename as $f | any($p[]; . as $x | $f | startswith($x)))] as $protected
     | ($protected | length) > 0
-      and all($protected[];
-        .status == "modified"
-        and ((.patch // "") | length) > 0
-        and (.patch | split("\n") | all(.[]; (test("^[+-]") | not) or test($uses))))
+      and all($protected[]; .status == "modified" and ((.patch // "") | length) > 0 and bump)
   ' --args "${prefixes[@]}" <<<"$pages" >/dev/null
 }
 
@@ -67,7 +72,7 @@ if [[ "$VERDICT" == "pass" && -n "$PROTECTED_PATHS" ]]; then
   done
   if [[ -n "$hit" ]]; then
     if [[ "$KIND" == "renovate" && "${RENOVATE_USES_EXEMPT:-false}" == "true" ]] && renovate_uses_only; then
-      SUMMARY="Renovate changes only \`uses:\` refs under $PROTECTED_PATHS. Review: ${SUMMARY:-passed}"
+      SUMMARY="Renovate changes only \`uses:\` refs under ${prefixes[*]}. Review: ${SUMMARY:-passed}"
     else
       VERDICT=human
       SUMMARY="Changes $hit_prefix (e.g. $hit), which needs the owner. Review: ${SUMMARY:-passed}"
