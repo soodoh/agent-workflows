@@ -3,16 +3,26 @@
 # pinned in .github/workflows/ci.yml. Installs actionlint into a cache directory
 # (checksum verified) when the right version isn't on PATH; zizmor runs through
 # pipx or uvx. Pass GH_TOKEN to enable zizmor's online audits.
+#
+# Usage: dev/lint.sh [shellcheck]
+# With no argument it runs every check. The "shellcheck" argument runs only that
+# check; CI's shellcheck step calls it, so the file list below is the only one.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+case "${1:-all}" in
+  all | shellcheck) mode="${1:-all}" ;;
+  *) echo "usage: dev/lint.sh [shellcheck]" >&2; exit 2 ;;
+esac
+
+echo "shellcheck"
+shellcheck scripts/*.sh scripts/lib/*.sh dev/*.sh
+[[ "$mode" == all ]] || exit 0
 
 ci=.github/workflows/ci.yml
 pin() { sed -n "s/.*$1: \([0-9][0-9.]*\).*/\1/p" "$ci" | head -1; }
 actionlint_version="$(pin ACTIONLINT_VERSION)"
 zizmor_version="$(pin ZIZMOR_VERSION)"
-
-echo "shellcheck"
-shellcheck scripts/*.sh scripts/lib/*.sh dev/*.sh
 
 if ! command -v actionlint >/dev/null || [[ "$(actionlint -version | head -1)" != "$actionlint_version" ]]; then
   case "$(uname -s)-$(uname -m)" in
