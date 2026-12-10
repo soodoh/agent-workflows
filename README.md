@@ -129,9 +129,9 @@ Every agent job sits behind a gate job that runs [`scripts/gate.sh`](scripts/gat
 - **to-tickets**: same labeler rule; the issue must be a spec with no sub-issues yet (published specs keep `ready-for-agent`). The daily sweep skips specs, so a spec starts /to-tickets only when `ready-for-agent` is added or `task=to-tickets` is dispatched.
 - **triage**: open issue, not claimed or waiting. The agent may apply `ready-for-agent` only when the author is `soodoh` or the App.
 - **review**: open, non-draft PR from this repo by the App or Renovate. The session gets a read-only token, no dependency install, and `--disallowedTools` for package managers, test runners, shells, `./` scripts, git writes and PR comments. `claude-code-action` also treats bot-authored PRs as untrusted and adds its own deny list and restores `.claude/` from the base branch.
-- **fix**: open PR from this repo by the App on an `agent/*` branch; `reason` must be `review`, `ci` or `owner`.
+- **fix**: open PR from this repo by the App on an `agent/*` branch; `reason` must be `review`, `ci`, `owner` or `conflict`.
 
-`implement` and `fix` share the concurrency group `agent-work-<repo>` with `queue: max`, so one of them runs per repo at a time and up to 100 wait (FIFO). Review runs per PR and cancels a stale run.
+`implement` and `fix` each have their own concurrency group, `agent-work-<repo>` and `agent-fix-<repo>`, both with `queue: max`. One run of each can be active per repo at the same time, and up to 100 wait (FIFO) in each queue. Review runs per PR and cancels a stale run.
 
 Models are locked by `/etc/claude-code/managed-settings.json` on the runner: `availableModels` = `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `availableModelsMatch: "exact"`, `enforceAvailableModels: true`. The proxy key can reach paid OpenRouter models, so nothing else may be selected, including by subagents or skills. The same file sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, denies `Workflow` and `Monitor`, and raises the Bash timeouts to 30 minutes: a `-p` session ends when the model stops, and background commands and subagents end with it, which once lost implement runs that were waiting on a background `verify` (#14).
 
