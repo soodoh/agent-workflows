@@ -101,7 +101,7 @@ fi
 case "$VERDICT" in
   pass) conclusion=success title="Approved by agent review" ;;
   changes) conclusion=failure title="$REVIEW_CHANGES_TITLE" ;;
-  human) conclusion=failure title="Needs a human decision" ;;
+  human) conclusion=failure title="$REVIEW_HUMAN_TITLE" ;;
   # cancelled blocks the merge like failure but isn't counted as a review round.
   error) conclusion=cancelled title="Agent review did not finish" ;;
   *) die "unknown verdict: $VERDICT" ;;
@@ -168,7 +168,7 @@ jq -n --arg sha "$HEAD_SHA" --arg c "$conclusion" --arg t "$title" --arg s "$SUM
     output: {title: $t, summary: $s}}' |
   gh api -X POST "repos/$REPO/check-runs" --input - --jq '.html_url'
 
-summary "agent-review on $HEAD_SHA: $conclusion ($VERDICT). Earlier failed rounds: $prior."
+summary "agent-review on $HEAD_SHA: $conclusion ($VERDICT). Earlier counted \"changes\" rounds: $prior."
 
 case "$VERDICT" in
   pass) exit 0 ;;

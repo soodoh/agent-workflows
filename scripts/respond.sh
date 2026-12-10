@@ -6,8 +6,9 @@
 # owner), the reply also takes the PR back from the owner: it removes
 # ready-for-human from the PR and from the issues it closes, and turns
 # auto-merge back on when AUTO_MERGE is true. The fix run then re-reviews the
-# PR if it pushes nothing, unless the session asked the owner again
-# (agent-waiting); see owner-fix-result.sh.
+# PR if it pushes nothing, unless the PR is on owner hold again (agent-waiting
+# or ready-for-human, for example because the session asked the owner); see
+# owner-fix-result.sh.
 #
 #   agent PR                    -> fix (reason: owner)
 #   spec issue                  -> to-tickets
@@ -52,11 +53,7 @@ if [[ "${DRY_RUN:-}" == "1" ]]; then exit 0; fi
 
 if [[ "$stage" == "fix" ]]; then
   gh issue edit "$NUMBER" -R "$REPO" --remove-label "$LABEL_WAITING,$LABEL_HUMAN" >/dev/null
-  while read -r issue; do
-    [[ -n "$issue" ]] || continue
-    gh issue edit "$issue" -R "$REPO" --remove-label "$LABEL_HUMAN" >/dev/null ||
-      warn "could not remove $LABEL_HUMAN from issue #$issue"
-  done < <(closing_issues "$REPO" "$NUMBER" || true)
+  edit_closing_issues "$REPO" "$NUMBER" --remove-label "$LABEL_HUMAN"
   if [[ "${AUTO_MERGE:-}" == "true" ]]; then
     gh pr merge "$NUMBER" -R "$REPO" --auto --squash ||
       warn "could not turn auto-merge back on for #$NUMBER"

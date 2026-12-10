@@ -1,4 +1,4 @@
-match: api --paginate repos/soodoh/example/issues/7/comments?per_page=100 --jq *ascii_downcase*created_at
+match: api --paginate repos/soodoh/example/issues/7/comments?per_page=100 --jq .[] | [.user.login, .created_at] | @tsv
 ---
 [{"user": {"login": "soodoh"}, "created_at": "2026-12-01T00:30:00Z"},
  {"user": {"login": "soodoh-agent[bot]"}, "created_at": "2026-12-01T02:30:00Z"},

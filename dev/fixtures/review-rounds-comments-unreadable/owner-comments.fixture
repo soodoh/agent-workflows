@@ -1,0 +1,4 @@
+match: api --paginate repos/soodoh/example/issues/7/comments?per_page=100 --jq .[] | [.user.login, .created_at] | @tsv
+exit: 1
+stderr: HTTP 502: Bad Gateway
+---

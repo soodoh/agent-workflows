@@ -171,7 +171,8 @@ jobs:
 
       # An owner reply that needed no code leaves the failed agent-review check
       # on the head commit, and no push triggers a new review. A push does. A
-      # session that asked the owner again (agent-waiting) waits for the reply.
+      # PR on owner hold again (agent-waiting or ready-for-human, for example
+      # because the session asked the owner) waits for the reply.
       - name: Re-review if the owner's reply pushed nothing
         if: always() && steps.setup.outcome == 'success' && steps.setup.outputs.pr-open != 'false' && inputs.reason == 'owner'
         env:

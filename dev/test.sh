@@ -415,7 +415,7 @@ t_review_changes_below_max_rounds_dispatches_fix() {
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*"title": "Changes requested by agent review"*'
   expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
   has_line "$CASE_DIR/summary" 'Dispatched fix (round 2 of 2).' || fail "round not reported in the step summary"
-  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 1.' ||
+  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier counted "changes" rounds: 1.' ||
     fail "earlier rounds not reported in the step summary"
   expect_no_call 'pr edit *'
   expect_no_call 'issue edit *'
@@ -429,7 +429,7 @@ t_review_changes_at_max_rounds_escalates() {
   run scripts/review-result.sh "${review_env[@]}" VERDICT=changes MAX_ROUNDS=2 AGENT_DISPATCH_WORKFLOW=agents.yml
   expect_status 0
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*"title": "Changes requested by agent review"*'
-  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 2.' ||
+  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier counted "changes" rounds: 2.' ||
     fail "earlier rounds not reported in the step summary"
   expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review still requests changes after 2 fix rounds: Looks good'
@@ -444,7 +444,7 @@ t_review_rounds_reset_at_the_owner_reply() {
   fixtures review-rounds-owner-reply review-result
   run scripts/review-result.sh "${review_env[@]}" VERDICT=changes MAX_ROUNDS=2 AGENT_DISPATCH_WORKFLOW=agents.yml
   expect_status 0
-  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 1.' ||
+  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier counted "changes" rounds: 1.' ||
     fail "earlier rounds not reported in the step summary"
   expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
   expect_no_call 'pr edit *'
@@ -457,11 +457,24 @@ t_review_rounds_none_count_after_the_owner_reply() {
   fixtures review-rounds-owner-after-all review-rounds-at-max review-result
   run scripts/review-result.sh "${review_env[@]}" VERDICT=changes MAX_ROUNDS=2 AGENT_DISPATCH_WORKFLOW=agents.yml
   expect_status 0
-  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 0.' ||
+  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier counted "changes" rounds: 0.' ||
     fail "earlier rounds not reported in the step summary"
   has_line "$CASE_DIR/summary" 'Dispatched fix (round 1 of 2).' || fail "round not reported in the step summary"
   expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=review'
   expect_no_call 'pr edit *'
+}
+
+# #54: when the owner's comments can't be read, every "changes" round counts
+# (as with no owner comment), with a warning, so the budget never resets by mistake.
+t_review_rounds_count_all_when_comments_are_unreadable() {
+  fixtures review-rounds-comments-unreadable review-rounds-at-max review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes MAX_ROUNDS=2 AGENT_DISPATCH_WORKFLOW=agents.yml
+  expect_status 0
+  expect_stderr '*could not read the comments on #7; counting every review round*'
+  has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier counted "changes" rounds: 2.' ||
+    fail "earlier rounds not reported in the step summary"
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
+  expect_no_call 'workflow run *'
 }
 
 t_review_body_file_is_posted_as_a_comment() {

@@ -233,11 +233,22 @@ closing_issues() {
     }' --jq '.data.repository.pullRequest.closingIssuesReferences.nodes[].number'
 }
 
+# edit_closing_issues REPO PR ARGS...: run `gh issue edit ISSUE -R REPO ARGS...`
+# on each issue the PR closes. A failed edit (or read) only warns.
+edit_closing_issues() {
+  local repo="$1" pr="$2" issue
+  shift 2
+  while read -r issue; do
+    [[ -n "$issue" ]] || continue
+    gh issue edit "$issue" -R "$repo" "$@" >/dev/null || warn "could not label issue #$issue"
+  done < <(closing_issues "$repo" "$pr" || true)
+}
+
 # escalate REPO PR MESSAGE: hand a PR (and the issues it closes) to the owner.
 # An Agent App PR also gets agent-waiting, so the owner's next comment on it
 # resumes it through respond; other PRs (Renovate) get only ready-for-human.
 escalate() {
-  local repo="$1" pr="$2" message="$3" issue auto err author labels="$LABEL_HUMAN"
+  local repo="$1" pr="$2" message="$3" auto err author labels="$LABEL_HUMAN"
   author="$(gh api "repos/$repo/pulls/$pr" --jq '.user.login' 2>/dev/null || true)"
   if [[ -z "$author" ]]; then
     warn "could not read the author of #$pr; adding only $LABEL_HUMAN"
@@ -255,11 +266,7 @@ escalate() {
     warn "could not turn off auto-merge on #$pr: $err"
     summary "- Auto-merge may still be on for $repo#$pr: turning it off failed ($err)"
   fi
-  while read -r issue; do
-    [[ -n "$issue" ]] || continue
-    gh issue edit "$issue" -R "$repo" --add-label "$LABEL_HUMAN" --remove-label "$LABEL_READY" ||
-      warn "could not label issue #$issue"
-  done < <(closing_issues "$repo" "$pr" || true)
+  edit_closing_issues "$repo" "$pr" --add-label "$LABEL_HUMAN" --remove-label "$LABEL_READY"
   gh pr comment "$pr" -R "$repo" --body "@$AGENT_OWNER $message" >/dev/null
 }
 
@@ -369,20 +376,30 @@ agent_app_slug() { printf '%s' "${AGENT_BOT%\[bot\]}"; }
 
 # Check-run title for a "changes" verdict; review_failures counts only these.
 REVIEW_CHANGES_TITLE="Changes requested by agent review"
+# Check-run title for a "human" verdict; review_failures never counts these.
+REVIEW_HUMAN_TITLE="Needs a human decision"
 
 # owner_last_comment_at REPO NUMBER: created_at of the owner's latest conversation
-# comment on an issue or PR, or nothing if there is none.
+# comment on an issue or PR, or nothing if there is none. If the comments can't
+# be read it warns and prints nothing, so review_failures counts every round.
 owner_last_comment_at() {
-  gh api --paginate "repos/$1/issues/$2/comments?per_page=100" \
-    --jq ".[] | select((.user.login | ascii_downcase) == \"$(lower "$AGENT_OWNER")\") | .created_at" |
-    tail -n 1
+  local rows login at last=""
+  rows="$(gh api --paginate "repos/$1/issues/$2/comments?per_page=100" \
+    --jq '.[] | [.user.login, .created_at] | @tsv')" || {
+    warn "could not read the comments on #$2; counting every review round"
+    return 0
+  }
+  while IFS=$'\t' read -r login at; do
+    if [[ -n "$login" ]] && is_owner "$login"; then last="$at"; fi
+  done <<<"$rows"
+  printf '%s' "$last"
 }
 
 # review_failures REPO PR: review rounds that asked for changes and still count
 # toward MAX_ROUNDS. These are agent-review check runs on any commit of the PR
 # that the Agent App concluded as failure with the title REVIEW_CHANGES_TITLE,
 # completed after the owner's latest comment on the PR (all of them when the
-# owner hasn't commented). "Needs a human decision" failures and cancelled
+# owner hasn't commented). REVIEW_HUMAN_TITLE failures and cancelled
 # runs never count, and each owner reply starts the budget again.
 review_failures() {
   local repo="$1" pr="$2" slug since sha total=0 n
