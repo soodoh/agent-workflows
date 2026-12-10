@@ -94,6 +94,8 @@ openfit's visual suites pass under the rootless daemon, so it renders the same p
 - [PR #168 body](https://github.com/soodoh/agent-workflows/pull/168), the Evidence section.
 - openfit [CI run 48489760758](https://github.com/soodoh/openfit/actions/runs/48489760758) (`Visual / components`, `Visual / app` at `2289084`).
 
+**Shipped scripts.** The scripts PR #114 ships, `drop-root.sh` (which installs the extras) and then `rootless-docker.sh`, ran in that PR's fix session on `ubuntu-26.04` image 20261207.23.1, kernel 7.0.0-1024-azure, Docker 29.4.2. The install took 0.3s and the daemon answered in under 1s, with the systemd cgroup driver and the `rootless` security option. Then, as `runner`: `sudo -n true`, `docker -H unix:///var/run/docker.sock ps` and `unshare -Ur true` failed, `rootlesskit true` worked, `docker run` and `docker build` on a pinned `busybox` worked, and the runner worker's `/proc/<pid>/mem` could not be opened. Evidence: [fix run 48499063039](https://github.com/soodoh/agent-workflows/actions/runs/48499063039) and its run notes on PR #114.
+
 ## `$GITHUB_ENV` reaches post steps, and root is removable mid-job
 
 **Fact.**

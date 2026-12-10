@@ -12,18 +12,68 @@
 #   2. Discard core dumps (kernel.core_pattern = |/bin/false). Otherwise the
 #      session could crash a process it owns and read the dump, which
 #      systemd-coredump makes readable to that process's user.
-#   3. Stop the Docker daemon and its socket. Leaving the docker group is not
-#      enough: running processes keep the group they started with.
-#   4. Delete every sudoers drop-in with a NOPASSWD rule, and fail if
+#   3. Install the rootless Docker extras that match `dockerd --version`, from
+#      download.docker.com's static docker-rootless-extras-<version>.tgz:
+#      rootlesskit at /usr/bin/rootlesskit, the only path the image's own
+#      AppArmor profile (/etc/apparmor.d/rootlesskit) lets create user
+#      namespaces, and dockerd-rootless.sh in /usr/local/bin. No AppArmor or
+#      sysctl setting changes. rootless-docker.sh starts the daemon after this
+#      script. If the install fails it warns, and the session gets no Docker.
+#   4. Stop the rootful Docker daemon and its socket. Leaving the docker group
+#      is not enough: running processes keep the group they started with.
+#   5. Delete every sudoers drop-in with a NOPASSWD rule, and fail if
 #      /etc/sudoers itself has one.
-# Then check from the runner user that sudo and docker fail, and exit 1 if
-# either still works, so no session starts with root.
+# Then check from the runner user that sudo, the rootful Docker socket, the
+# ptrace_scope and the core dump setting are as above, and exit 1 if any isn't,
+# so no session starts with root.
 #
 # Root work in a consumer repo belongs in AGENT_SETUP_COMMAND, which runs
 # before this script.
+#
+# Environment: none. Needs curl and tar, and network access to
+# download.docker.com for step 3.
 set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+
+ROOTFUL_SOCKET=unix:///var/run/docker.sock
+
+# Step 3. Returns 1, after a warning, when anything fails; the caller goes on.
+install_rootless_extras() {
+  local version arch dir f
+  if ! command -v dockerd >/dev/null; then
+    warn "no dockerd on the runner"
+    return 1
+  fi
+  version="$(dockerd --version | sed -n 's/^Docker version \([0-9][0-9.]*\).*/\1/p')"
+  if [[ -z "$version" ]]; then
+    warn "could not read the Docker version from: $(dockerd --version 2>&1)"
+    return 1
+  fi
+  # download.docker.com names its directories like uname -m: x86_64, aarch64.
+  arch="$(uname -m)"
+  dir="$(mktemp -d)"
+  if ! curl -fsSL --retry 2 --max-time 120 \
+    "https://download.docker.com/linux/static/stable/$arch/docker-rootless-extras-$version.tgz" |
+    tar -xz -C "$dir"; then
+    warn "could not download docker-rootless-extras-$version.tgz for $arch"
+    rm -rf "$dir"
+    return 1
+  fi
+  for f in "$dir"/docker-rootless-extras/*; do
+    if [[ "${f##*/}" == rootlesskit ]]; then
+      sudo install -m 0755 -o root -g root "$f" /usr/bin/rootlesskit || return 1
+    else
+      sudo install -m 0755 -o root -g root "$f" /usr/local/bin/ || return 1
+    fi
+  done
+  rm -rf "$dir"
+  if [[ ! -x /usr/bin/rootlesskit ]] || ! command -v dockerd-rootless.sh >/dev/null; then
+    warn "docker-rootless-extras-$version.tgz had no rootlesskit or dockerd-rootless.sh"
+    return 1
+  fi
+  log "Installed the Docker $version rootless extras (rootlesskit at /usr/bin/rootlesskit)."
+}
 
 if ! sudo -n true 2>/dev/null; then
   log "sudo is already unavailable; checking the rest."
@@ -36,6 +86,8 @@ else
   fi
 
   sudo sysctl -q -w 'kernel.core_pattern=|/bin/false'
+
+  install_rootless_extras || warn "Sessions will run without Docker: the rootless Docker extras did not install."
 
   if systemctl list-unit-files docker.service docker.socket >/dev/null 2>&1; then
     sudo systemctl stop docker.socket docker.service 2>/dev/null || true
@@ -57,14 +109,16 @@ else
   sudo -K 2>/dev/null || true
 fi
 
-# Fail closed: no session starts while either route still works.
+# Fail closed: no session starts while either route still works. The Docker
+# check names the rootful socket, so a DOCKER_HOST for rootless Docker can't
+# change its result.
 fail=0
 if sudo -n true 2>/dev/null; then
   warn "sudo -n true still succeeds"
   fail=1
 fi
-if command -v docker >/dev/null && timeout 20 docker ps >/dev/null 2>&1; then
-  warn "docker ps still succeeds"
+if command -v docker >/dev/null && timeout 20 docker -H "$ROOTFUL_SOCKET" ps >/dev/null 2>&1; then
+  warn "docker ps on the rootful socket still succeeds"
   fail=1
 fi
 scope="$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || echo 0)"
@@ -77,4 +131,4 @@ if [[ "$(cat /proc/sys/kernel/core_pattern)" != '|/bin/false' ]]; then
   fail=1
 fi
 ((fail == 0)) || die "could not drop root before the session"
-log "Dropped root: sudo and docker fail, ptrace_scope=$scope, core dumps are discarded."
+log "Dropped root: sudo and the rootful Docker socket fail, ptrace_scope=$scope, core dumps are discarded."

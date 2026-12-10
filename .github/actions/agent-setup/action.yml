@@ -3,8 +3,9 @@ description: >-
   Prepare a runner for a Claude Code agent: mint a scoped Agent App token, join
   the tailnet, check the LLM proxy, lock the models down with managed settings,
   set the bot's git identity, check the repo out, install its dependencies, and
-  then take root (sudo and Docker) away, so the session can't read the runner's
-  memory. The proxy key is not exported; pass it to the Claude step as
+  then take root (sudo and the rootful Docker daemon) away, so the session
+  can't read the runner's memory, and start rootless Docker for the session.
+  The proxy key is not exported; pass it to the Claude step as
   ANTHROPIC_API_KEY. End the job with the revoke-token action.
 
 inputs:
@@ -356,8 +357,16 @@ runs:
         fi
         echo "bun-path=$BUN_PATH" >>"$GITHUB_OUTPUT"
 
-    # Last, after the managed settings and the setup command: root work belongs
-    # in the setup command. Fails the job if sudo or docker still work.
+    # After the managed settings and the setup command: root work belongs in
+    # the setup command. Installs the rootless Docker extras while root is
+    # still there, then fails the job if sudo or the rootful Docker socket
+    # still work.
     - name: Drop root before the session
       shell: bash
       run: '"$GITHUB_ACTION_PATH/../../../scripts/drop-root.sh"'
+
+    # Last: the session's Docker. Warns and goes on without Docker if the
+    # daemon doesn't come up; never fails the job.
+    - name: Start rootless Docker for the session
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/../../../scripts/rootless-docker.sh"'
