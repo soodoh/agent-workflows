@@ -178,18 +178,27 @@ open_blockers() {
   if ((listed > summary)); then printf '%s' "$listed"; else printf '%s' "$summary"; fi
 }
 
+# pr_settled JSON: whether a PR read (from `gh pr view --json mergeable,...`)
+# needs no second read: GitHub has computed mergeability, and the merge state
+# too when JSON has mergeStateStatus (the two can settle at different times).
+# A CONFLICTING read is settled whatever the merge state reads, since a PR that
+# conflicts is never brought up to date, so nothing reads its merge state.
+pr_settled() {
+  jq -e '.mergeable == "CONFLICTING"
+         or (.mergeable != "UNKNOWN" and (.mergeStateStatus // "" | . != "UNKNOWN"))' <<<"$1" >/dev/null
+}
+
 # pr_view_settled REPO NUMBER [FIELDS]: print the PR as JSON with `mergeable`
-# plus the comma-separated extra FIELDS, once GitHub has computed mergeability
-# (and the merge state, when FIELDS has mergeStateStatus: the two can settle at
-# different times). GitHub computes them lazily and reads UNKNOWN until then,
-# so this asks again up to MERGEABLE_TRIES times (default 12), MERGEABLE_WAIT
-# seconds apart (default 5). After the last try it prints the PR with the field
-# still UNKNOWN.
+# plus the comma-separated extra FIELDS, once it is settled (pr_settled).
+# GitHub computes mergeability and the merge state lazily and reads UNKNOWN
+# until then, so this asks again up to MERGEABLE_TRIES times (default 12),
+# MERGEABLE_WAIT seconds apart (default 5). After the last try it prints the PR
+# with the field still UNKNOWN.
 pr_view_settled() {
   local json tries=0
   while :; do
     json="$(gh pr view "$2" -R "$1" --json "mergeable${3:+,$3}")"
-    jq -e '.mergeable != "UNKNOWN" and (.mergeStateStatus // "" | . != "UNKNOWN")' <<<"$json" >/dev/null && break
+    pr_settled "$json" && break
     ((++tries >= ${MERGEABLE_TRIES:-12})) && break
     sleep "${MERGEABLE_WAIT:-5}"
   done
@@ -503,6 +512,10 @@ CONFLICT_FIX_MARKER="<!-- agent:conflict-fix -->"
 # Added to that marker line when the sweep sent a PR to fix because GitHub
 # refused `gh pr update-branch` over workflow changes (not because it conflicts).
 CONFLICT_FIX_KIND_WORKFLOW="kind=workflow"
+# In the comment that hands the owner a PR on a branch with no issue number
+# because GitHub refused `gh pr update-branch` over workflow changes; the head
+# SHA is in the same comment, so the sweep escalates each head once.
+UPDATE_REFUSED_MARKER="<!-- agent:update-refused -->"
 # Posted on an issue when an implement run ends without a PR.
 NO_PR_MARKER="<!-- agent:no-pr -->"
 # Posted on an issue or PR when agent setup fails (scripts/report-setup-failure.sh).
