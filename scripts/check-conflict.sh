@@ -15,7 +15,13 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 require_env REPO NUMBER
 
-mergeable="$(pr_view_settled "$REPO" "$NUMBER" | jq -r '.mergeable')"
+# Fail open: if the read fails, report UNKNOWN so the fix runs as it did before.
+# (set -e is off on the left of ||, so check the output rather than the status.)
+mergeable="$(pr_view_settled "$REPO" "$NUMBER" | jq -r '.mergeable // empty' 2>/dev/null || true)"
+if [[ -z "$mergeable" ]]; then
+  warn "could not read mergeability of PR #$NUMBER; running the fix anyway"
+  mergeable=UNKNOWN
+fi
 out mergeable "$mergeable"
 if [[ "$mergeable" == "MERGEABLE" ]]; then
   notice "PR #$NUMBER no longer conflicts with its base: the conflict is already resolved, so no session is needed."
