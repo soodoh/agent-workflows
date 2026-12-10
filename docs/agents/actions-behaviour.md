@@ -102,15 +102,18 @@ openfit's visual suites pass under the rootless daemon, so it renders the same p
 | --- | --- |
 | `LD_PRELOAD` written to `$GITHUB_ENV` in a step, then a node action's post step (`actions/checkout`) | the library loads into the post step's `node` (`/opt/runner-cache/externals/node24/bin/node`) and every process it starts. The runner only refuses `NODE_OPTIONS` |
 | A composite action whose first step sets an output and whose second step fails | the caller's `if: always()` step still reads the output; the composite's outcome is `failure` |
+| Before the drop: root (`sudo dd`) reads a mapped page of `/proc/<Runner.Worker pid>/mem` | succeeds: with root, a step can read the worker's memory |
+| Before the drop: `runner` opens `/proc/<Runner.Worker pid>/mem` | fails (`ptrace_scope` 1; the worker is the step's ancestor) |
 | After `scripts/drop-root.sh`: `sudo -n true` | fails, in that step and in later steps |
 | `docker ps` (the user keeps GID 112, `docker`) | fails: the daemon is stopped and the socket is `root:root 600` |
-| reading `/proc/<Runner.Worker pid>/mem` | fails (`ptrace_scope` 1) |
+| reading a mapped page of `/proc/<Runner.Worker pid>/mem`, as `runner` or through `sudo -n` | fails. Test the `open`: reading offset 0 always fails, because address 0 is unmapped |
 | reading `/proc/<Runner.Worker pid>/environ` | succeeds: Yama only blocks attach-mode access. It held the image's environment, with no variable named like a key, secret, token or password |
 | `systemd-run --wait true`, `pkexec true`, `su -c true` | fail |
 | `sudo apt-get install` in a step before the drop | succeeds |
 
-**Conditions.** `ubuntu-latest` hosted runner, runner 2.338.2, `on: push` to a throwaway `agent/43-probe` branch (since deleted), `permissions: {}`, no secrets. On the implement runner for #43, `runner` had `NOPASSWD:ALL` in `/etc/sudoers.d/runner`, and `/etc/sudoers.d/90-cloud-init-users` granted it to `packer`. `drop-root.sh` deletes every drop-in with a `NOPASSWD` rule, whoever it names.
+**Conditions.** `ubuntu-latest` hosted runner, runner 2.338.2, `on: push` to a throwaway `agent/43-probe` branch (since deleted), `permissions: {}`, no secrets. `runner` had `NOPASSWD:ALL` in `/etc/sudoers.d/runner`, and `/etc/sudoers.d/90-cloud-init-users` granted it to `packer`; `drop-root.sh` removed both, since it deletes every drop-in with a `NOPASSWD` rule, whoever it names.
 
 **Evidence.**
 - [Probe run 48472942569](https://github.com/soodoh/agent-workflows/actions/runs/48472942569) (jobs `ld-preload`, `composite-output`, `drop-root`).
+- [Probe run 48473562528](https://github.com/soodoh/agent-workflows/actions/runs/48473562528) (worker memory before and after the drop, sudoers contents).
 - The PR that closes [#43](https://github.com/soodoh/agent-workflows/issues/43), the Evidence section.
