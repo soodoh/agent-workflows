@@ -1864,6 +1864,8 @@ t_tailscale_authkey_rejects_a_credential_with_a_newline() {
     run_authkey "$pair"
     expect_status 1
     expect_stderr "::error::a credential contains a newline*"
+    # Nothing, not even a ::add-mask:: line, may carry part of the credential.
+    [[ ! -s "$CASE_DIR/stdout" ]] || fail "stdout is not empty: $(cat "$CASE_DIR/stdout")"
   done
   [[ ! -s "$CASE_DIR/curl.log" ]] || fail "curl ran with a credential that has a newline"
 }

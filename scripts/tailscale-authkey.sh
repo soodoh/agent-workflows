@@ -13,7 +13,8 @@
 # preauthorized, carries TAGS, and expires after EXPIRY_SECONDS. The OAuth
 # secret, the access token and the key are masked before anything else is
 # written. The key goes to GITHUB_OUTPUT only: not stdout, GITHUB_ENV or a
-# file. The access token is never in argv, stdout or an output.
+# file, apart from a temp file removed when the step exits. The access token is
+# never in argv, stdout or an output.
 #
 # Outputs: authkey, to GITHUB_OUTPUT only; no key=value lines on stdout.
 # Exit codes: 0 on success; 1 when an input is bad or Tailscale refuses a
@@ -35,6 +36,9 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 require_env TS_CLIENT_ID TS_SECRET TAGS GITHUB_OUTPUT
+# Before the secret is echoed to ::add-mask:: below: a mask command covers one
+# line, so a secret with a newline would leave its later lines in the log.
+[[ "$TS_CLIENT_ID$TS_SECRET" != *$'\n'* ]] || die "a credential contains a newline"
 api="${TS_API_URL:-https://api.tailscale.com}"
 api="${api%/}"
 expiry="${EXPIRY_SECONDS:-600}"
@@ -57,11 +61,11 @@ curl_cfg_quote() {
   printf '%s' "${v//\"/\\\"}"
 }
 
-# call URL OUTFILE CONFIG_LINES: POST with the curl config lines CONFIG_LINES
+# ts_post URL OUTFILE CONFIG_LINES: POST with the curl config lines CONFIG_LINES
 # on stdin (so a credential is never in argv or the log), print the HTTP status.
 # A curl failure prints no status or 000; neither is a 2xx. A POST is not
 # retried: a second request could mint a second key.
-call() {
+ts_post() {
   local url="$1" outfile="$2" lines="$3"
   curl -q -sS -o "$outfile" -w '%{http_code}' --max-time 30 -X POST -K - <<EOF || true
 url = "$url"
@@ -84,7 +88,7 @@ trap 'rm -f "$resp"' EXIT
 # failure inside a substitution that is part of an argument would not).
 id_q="$(curl_cfg_quote "$TS_CLIENT_ID")"
 secret_q="$(curl_cfg_quote "$TS_SECRET")"
-code="$(call "$api/api/v2/oauth/token" "$resp" "data-urlencode = \"grant_type=client_credentials\"
+code="$(ts_post "$api/api/v2/oauth/token" "$resp" "data-urlencode = \"grant_type=client_credentials\"
 data-urlencode = \"client_id=$id_q\"
 data-urlencode = \"client_secret=$secret_q\"")"
 [[ "$code" == 2* ]] || die_http "Getting a Tailscale API token from the OAuth client (are the client ID and secret right?)" "$code" "$resp"
@@ -98,7 +102,8 @@ request="$(jq -cn --argjson tags "$tags_json" --argjson exp "$expiry" '{
   description: "agent-workflows runner (single use)"
 }')"
 request_q="$(curl_cfg_quote "$request")"
-code="$(call "$api/api/v2/tailnet/-/keys" "$resp" "header = \"Authorization: Bearer $access_token\"
+token_q="$(curl_cfg_quote "$access_token")"
+code="$(ts_post "$api/api/v2/tailnet/-/keys" "$resp" "header = \"Authorization: Bearer $token_q\"
 header = \"Content-Type: application/json\"
 data = \"$request_q\"")"
 [[ "$code" == 2* ]] || die_http "Creating the Tailscale auth key (does the OAuth client have the writable auth_keys scope and own $TAGS?)" "$code" "$resp"
