@@ -33,8 +33,10 @@
 #   DRY_RUN=1                 print the stage without writing
 #   GH_TOKEN                  Agent App token: issues, actions, pull_requests and
 #                             contents write (contents for the auto-merge toggle)
-# Output: stage=<fix|to-tickets|triage|implement|upgrade-issue>. Exit 0, also
-# when there is nothing to do; non-zero when a write fails.
+# Output: stage=<fix|to-tickets|triage|implement|upgrade-issue>. Exit 0 when
+# there is nothing to do or the stage completed (a failed link comment only
+# warns); non-zero when a read or a required write fails, COMMENT_ID is not a
+# number, or no owner comment can be found.
 set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"

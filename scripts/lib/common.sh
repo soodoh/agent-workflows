@@ -382,12 +382,12 @@ demote_headings() {
 # Callers run this in $(...), where errexit is off, so each step returns its
 # own failure.
 file_upgrade_issue() {
-  local repo="$1" pr_url="$2" pr_title="$3" body_file="$4" source="${5:-findings}" tmp label="$LABEL_READY" rc=0
+  local repo="$1" pr_url="$2" pr_title="$3" body_file="$4" kind="${5:-findings}" tmp label="$LABEL_READY" rc=0
   tmp="$(mktemp)" || return 1
   {
     printf 'Renovate PR: %s\n\n' "$pr_url"
     printf 'The bump and the migration happen together on an agent branch: implement bumps the dependency itself, and Renovate then closes its own PR. Do not push to the Renovate branch.\n\n'
-    if [[ "$source" == "decision" ]]; then
+    if [[ "$kind" == "decision" ]]; then
       printf 'The owner replied on the Renovate PR after agent review escalated it. Their reply, quoted below, is the decision: upgrade the dependency as it says.\n\n'
       printf '### Decision\n\n'
       if [[ -s "$body_file" ]]; then tr -d '\r' <"$body_file" | sed 's/^/> /'; fi

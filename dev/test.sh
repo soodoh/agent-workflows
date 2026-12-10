@@ -396,6 +396,17 @@ t_escalate_renovate_pr_gets_agent_waiting() {
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh *Reply on this PR to have an agent upgrade issue filed*'
 }
 
+# #63: a passing Renovate review that the protected-paths check turns into
+# human is for merging, not replying: only ready-for-human, no reply path.
+t_escalate_renovate_protected_path_override_gets_only_ready_for_human() {
+  fixtures escalate-renovate-author review-protected-path review-result
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=pass
+  expect_status 0
+  expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_no_call '*agent-waiting*'
+  expect_no_call '*Reply on this PR*'
+}
+
 # #63: a PR by anyone else gets only ready-for-human.
 t_escalate_other_pr_gets_only_ready_for_human() {
   fixtures escalate-other-author review-result
