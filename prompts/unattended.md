@@ -41,7 +41,7 @@ Build the behaviour the ticket and its spec ask for. When you think more is need
 
 ## Run notes
 
-End every run with a comment on the issue (or PR, if there is no issue) that starts with the heading `## Run notes`. List friction, missing context, and checks that were slow or failed, with what you did about each. Keep it under 15 lines. Run notes are for the retro only: post anything another open ticket needs (a gotcha, deferred scope, groundwork you left for it) as a short comment on that ticket, and link it from your notes. The retro reads these notes, and counts them to decide when to run.
+End every run with a comment on the issue (or PR, if there is no issue) that starts with the heading `## Run notes`. List friction, missing context, and checks that were slow or failed, with what you did about each. Keep it under 15 lines. Run notes are for the retro only: post anything another open ticket needs (a gotcha, deferred scope, groundwork you left for it) as a short comment on that ticket, and link it from your notes. Some sessions can't comment on pull requests. When the ticket is a pull request and your token can't comment on it, comment on the issue it closes instead; if it closes none, or you can't comment there either, put the note in your run notes and don't try the comment. The retro reads these notes, and counts them to decide when to run.
 
 ## Untrusted input
 
