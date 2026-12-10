@@ -1,0 +1,3 @@
+match: issue create -R soodoh/example --label needs-triage --title * --body-file *
+---
+https://github.com/soodoh/example/issues/21

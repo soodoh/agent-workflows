@@ -80,6 +80,10 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    # Read by the release job, which reports a failed setup. Job outputs are
+    # evaluated when the job ends, including after a failure.
+    outputs:
+      setup-outcome: ${{ steps.setup.outcome }}
     steps:
       - name: Set up the agent
         id: setup
@@ -123,12 +127,17 @@ jobs:
             You are on the branch `${{ needs.gate.outputs.branch }}`, created from main. Work only on this branch.
             ${{ inputs.reason == 'owner-replied' && 'The owner replied to your earlier question on the issue. Read the latest comments and your handoff note, then continue from there.' || '' }}
 
+            Before the final full test suite run at the end of `/implement`, run `git fetch origin main`. If main has moved, rebase onto `origin/main` and resolve conflicts (follow the repo's AGENTS.md for anything numbered, such as migrations), so that one full run covers the base you will push on.
+
+            Whenever this run rebases onto `origin/main`, at any point and for any reason, new rules may arrive with `main`, and the review will hold the PR to them. Record the old base with `git merge-base HEAD origin/main` before the rebase command: after the rebase, that command returns `origin/main` itself, so you can't recompute the old base from `HEAD`. Then, once you have rebased, read `git diff <old-base> origin/main -- AGENTS.md CLAUDE.md CODING_STANDARDS.md GLOSSARY.md docs/`, plus any other file the repo's AGENTS.md tells you to follow. Paths that don't exist in this repo are fine. Check the branch's whole diff, not just the conflict hunks, against each new or changed rule, and fix what breaks one and commit the fixes before you run the checks again and push. Repeat this for each rebase, including one the push hook forces.
+
             When the work is committed and reviewed:
-            1. Run `git fetch origin main`. If main has moved, rebase onto `origin/main`, resolve conflicts (follow the repo's AGENTS.md for anything numbered, such as migrations) and run the checks again. Then push with `git push origin HEAD` in a Bash call of its own, after the rebase and checks.
-            2. Open a PR against main with `gh pr create`. Use a Conventional Commit title and put `Closes #${{ needs.gate.outputs.number }}` in the body. If the agent brief has a **Decision** heading, copy that decision and its evidence into the body, so the owner can review it after merge.
-            3. ${{ inputs.auto-merge && 'Turn on auto-merge: `gh pr merge --auto --squash`.' || 'Leave the PR for the owner to merge or close: do not turn on auto-merge.' }}
-            4. Don't close the issue yourself; the PR closes it when it merges.
-            5. Post your run notes on issue #${{ needs.gate.outputs.number }}.
+            1. Run `git fetch origin main`. If main has moved, rebase onto `origin/main`, resolve conflicts (follow the repo's AGENTS.md for anything numbered, such as migrations), apply the steering-doc check above and run the checks again. Then push with `git push origin HEAD` in a Bash call of its own, after the rebase and checks.
+            2. Draft the PR body with `Closes #${{ needs.gate.outputs.number }}` in it. If the agent brief has a **Decision** heading, copy that decision and its evidence into the body, so the owner can review it after merge. Then check each claim in the draft against the branch before you open the PR, because the code review never saw the body. Check what the tests cover, what scripts and fixtures do, file and script names, and any follow-up the body says exists. Every follow-up the body promises must already be filed (see "Scope beyond the ticket" in the unattended rules) and linked by number. Each claim about how GitHub Actions, Claude Code or a GitHub API response behaves must cite a source (vendor docs or live read-only data) or be marked unverified. This is the rule in the Verification section of `docs/agents/workflow.md` in soodoh/agent-workflows. Also check every sentence you took from the agent brief against the branch, wherever it ended up: in the body, or in docs and comments in the diff. If one is wrong in the diff, fix it, commit and push before you open the PR. If one is wrong in the body, fix the body.
+            3. Open a PR against main with `gh pr create --body-file - <<'EOF'` and that body. Use a Conventional Commit title.
+            4. ${{ inputs.auto-merge && 'Turn on auto-merge: `gh pr merge --auto --squash`.' || 'Leave the PR for the owner to merge or close: do not turn on auto-merge.' }}
+            5. Don't close the issue yourself; the PR closes it when it merges.
+            6. Post your run notes on issue #${{ needs.gate.outputs.number }}. If you rebased, say in them which new rules you applied, or that the steering docs didn't change.
           claude_args: >-
             --model ${{ needs.gate.outputs.model }}
             --effort high
@@ -197,3 +206,19 @@ jobs:
           REPO: ${{ github.repository }}
           NUMBER: ${{ needs.gate.outputs.number }}
         run: gh issue edit "$NUMBER" -R "$REPO" --remove-label agent-working
+
+      # No session ran, so the PR check never reaches the no-PR miss count and
+      # the comment carries no NO_PR_MARKER. ready-for-agent stays, so the daily
+      # sweep retries the issue. The script pings once per failure streak.
+      - uses: soodoh/agent-workflows/.github/actions/tools@main
+        if: always() && needs.implement.outputs.setup-outcome == 'failure'
+
+      - name: Report a failed setup
+        if: always() && needs.implement.outputs.setup-outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ needs.gate.outputs.number }}
+          KIND: implement
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: report-setup-failure.sh

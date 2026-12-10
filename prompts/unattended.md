@@ -40,6 +40,8 @@ When you find a bug or a suspected hazard outside the current task, track it in 
 2. If one matches, comment on it with what you saw and a link to the current issue or PR.
 3. If none matches, file a new issue labelled `bug` and `needs-triage` that references the current issue or PR. Say in the body what you confirmed and what you didn't.
 
+A session whose token can't write issues still does step 1, but doesn't try to comment or file. It reports the problem through the output channel its task prompt names for it (the review's `follow_ups`), and when an open issue already matches, it cites that issue in its output instead of adding a duplicate.
+
 ## Scope beyond the ticket
 
 Build the behaviour the ticket and its spec ask for. When you think more is needed (a wider check, extra fields removed, a changed message), file it as a follow-up issue in this repository labelled `needs-triage` that references the ticket, and link it from the PR. The PR ships the ticket's scope.
