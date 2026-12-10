@@ -96,10 +96,13 @@ jobs:
           proxy-base-url: ${{ vars.AGENT_PROXY_BASE_URL }}
           proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
           ref: ${{ needs.gate.outputs.head_ref }}
+          # The PR may have merged or closed while this run waited in the queue.
+          pr: ${{ needs.gate.outputs.number }}
           setup-command: ${{ inputs.setup-command || vars.AGENT_SETUP_COMMAND || 'bun install --frozen-lockfile' }}
 
       - name: Fix
         id: claude
+        if: steps.setup.outputs.pr-open != 'false'
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         env:
           ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
