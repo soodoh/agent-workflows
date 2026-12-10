@@ -3,7 +3,11 @@ name: unblock
 # Dispatch implement for ready-for-agent issues that can start now. With
 # `closed`, only the issues the closed issue was blocking are checked (the
 # issues: closed path); without it, every open ready-for-agent issue is (the
-# daily sweep). Candidates pass the same guards as the implement job.
+# daily sweep). Candidates pass the same guards as the implement job. With
+# `conflicts-only`, the implement dispatch is skipped and only the conflict and
+# up-to-date sweep runs (the caller passes it for a merged PR that isn't the
+# agent's; such a PR usually closes no issue, and when it does, the issues:
+# closed path runs a full sweep as well).
 
 on:
   workflow_call:
@@ -12,6 +16,10 @@ on:
         description: Number of the issue that was just closed. Empty runs the full sweep.
         type: string
         default: ""
+      conflicts-only:
+        description: Skip the implement dispatch and run only the conflict and up-to-date sweep.
+        type: boolean
+        default: false
       limit:
         description: Most implement dispatches per run.
         type: number
@@ -31,10 +39,10 @@ jobs:
     timeout-minutes: 10
     # One sweep per repo at a time. Both scripts check, then act (post a
     # marker and dispatch, escalate), so concurrent sweeps from a burst of
-    # issue closes would act twice on the same issue or PR. Queued sweeps see
-    # what the one before them left. Never cancel: a cancelled sweep can leave
-    # a marker posted with no dispatch. Keep the name different from any group
-    # the caller uses, or the two deadlock.
+    # issue closes or merged non-agent PRs would act twice on the same issue
+    # or PR. Queued sweeps see what the one before them left. Never cancel: a
+    # cancelled sweep can leave a marker posted with no dispatch. Keep the name
+    # different from any group the caller uses, or the two deadlock.
     concurrency:
       group: agent-unblock-${{ github.repository }}
       queue: max
@@ -60,6 +68,7 @@ jobs:
           permission-actions: write
           permission-contents: write
       - name: Find and dispatch unblocked issues
+        if: ${{ !inputs.conflicts-only }}
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           REPO: ${{ github.repository }}
