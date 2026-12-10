@@ -10,9 +10,11 @@
 # Set ACTOR in the environment to also check the triggering actor in the
 # issue and pr modes. Set REASON (review|ci|owner|conflict) for pr-fix: a PR
 # labelled ready-for-human or agent-waiting is refused unless REASON is owner
-# (an empty or missing REASON counts as not owner). Every mode prints key=value lines (and writes them to
-# GITHUB_OUTPUT): ok=true|false, reason=<text>, plus mode-specific keys. A
-# refusal exits 0 so unrelated events skip quietly; errors exit non-zero.
+# (an empty or missing REASON counts as not owner).
+#
+# Every mode prints key=value lines (and writes them to GITHUB_OUTPUT):
+# ok=true|false, reason=<text>, plus mode-specific keys. A refusal exits 0 so
+# unrelated events skip quietly; errors exit non-zero.
 set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"

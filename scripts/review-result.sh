@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Publish a review verdict: a PR comment, the agent-review check run on the
 # head SHA, then the next step (dispatch fix, hand the PR to the owner, or file
-# an upgrade issue for a Renovate PR). On an agent PR's terminal review it also
-# files the review's follow_ups as needs-triage issues, before the check run.
+# an upgrade issue for a Renovate PR). A PR labelled ready-for-human or
+# agent-waiting gets the comment and check run only: no fix and no escalation
+# (a Renovate upgrade issue is still filed). On an agent PR's terminal review it
+# also files the review's follow_ups as needs-triage issues, before the check run.
 #
 # Environment:
 #   REPO, PR, HEAD_SHA   the pull request and the commit that was reviewed
@@ -173,8 +175,9 @@ summary "agent-review on $HEAD_SHA: $conclusion ($VERDICT). Earlier failed round
 # A PR the owner already holds is not ours to act on: the comment and check run
 # above report the verdict, but nothing dispatches a fix or pings the owner
 # again. Read the labels now, not at gate time: an escalation can land while
-# the review runs.
-if [[ "$VERDICT" == "human" || "$VERDICT" == "changes" ]]; then
+# the review runs. A Renovate `changes` verdict files an upgrade issue (deduped
+# by PR URL) rather than acting on the PR, so it is not held back.
+if [[ "$VERDICT" == "human" || ( "$VERDICT" == "changes" && "$KIND" != "renovate" ) ]]; then
   if held="$(owner_hold "$(gh pr view "$PR" -R "$REPO" --json labels --jq '.labels[].name')")"; then
     log "PR #$PR: no follow-up for the $VERDICT verdict, labelled $held and waiting on the owner"
     summary "PR #$PR: no follow-up for the $VERDICT verdict, labelled $held and waiting on the owner"
