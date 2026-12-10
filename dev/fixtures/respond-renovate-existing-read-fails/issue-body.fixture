@@ -1,0 +1,4 @@
+match: api repos/soodoh/example/issues/20 --jq .body // ""
+exit: 1
+stderr: HTTP 502: bad gateway
+---

@@ -1,0 +1,3 @@
+match: pr view 7 -R soodoh/example --json title --jq *
+---
+{"title": "chore(deps): update dependency jsdom to v31"}

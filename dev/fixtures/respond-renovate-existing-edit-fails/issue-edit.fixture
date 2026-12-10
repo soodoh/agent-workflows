@@ -1,0 +1,4 @@
+match: issue edit 20 -R soodoh/example --body-file *
+exit: 1
+stderr: HTTP 422: body is too long
+---

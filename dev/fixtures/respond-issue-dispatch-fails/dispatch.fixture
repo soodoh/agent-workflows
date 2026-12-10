@@ -1,0 +1,4 @@
+match: workflow run agents.yml -R soodoh/example --ref main -f task=implement -f number=7 -f reason=owner-replied
+exit: 1
+stderr: HTTP 422: Workflow does not have workflow_dispatch trigger
+---

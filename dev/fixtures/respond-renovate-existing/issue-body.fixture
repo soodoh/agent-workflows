@@ -1,0 +1,3 @@
+match: api repos/soodoh/example/issues/20 --jq .body // ""
+---
+{"body": "Renovate PR: https://github.com/soodoh/example/pull/7\n\n### Review findings\n\nRename the option.\n"}

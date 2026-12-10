@@ -1,3 +1,3 @@
-match: issue list -R soodoh/example --state open --limit 500 --json number,body
+match: issue list -R soodoh/example --state open --limit 500 --json number,author,body
 ---
-[{"number": 3, "body": "Unrelated: https://github.com/soodoh/example/pull/70 and https://github.com/soodoh/example/pull/71"}]
+[{"number": 3, "author": {"login": "app/soodoh-agent", "is_bot": true}, "body": "Unrelated: https://github.com/soodoh/example/pull/70 and https://github.com/soodoh/example/pull/71"}]

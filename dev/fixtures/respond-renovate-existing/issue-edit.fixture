@@ -1,0 +1,1 @@
+match: issue edit 20 -R soodoh/example --body-file *

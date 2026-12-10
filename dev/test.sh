@@ -159,6 +159,25 @@ expect_call_count() {
   [[ "$n" == "$want" ]] || fail "$n gh calls match, expected $want: $2"
 }
 
+# expect_call_order FIRST THEN: some gh call matches each pattern, and the
+# first call that matches FIRST comes before the first that matches THEN.
+expect_call_order() {
+  local line first="" then="" n=0 p1 p2
+  p1="$(glob "$1")" p2="$(glob "$2")"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    # shellcheck disable=SC2053 # the right side is a glob on purpose
+    [[ -z "$first" && "$line" == $p1 ]] && first="$n"
+    # shellcheck disable=SC2053
+    [[ -z "$then" && "$line" == $p2 ]] && then="$n"
+  done <"$CASE_DIR/gh.log"
+  if [[ -z "$first" || -z "$then" ]]; then
+    fail "no gh call matches $([[ -z "$first" ]] && printf '%s' "$1" || printf '%s' "$2")"
+  elif ((first >= then)); then
+    fail "gh call order: expected '$1' before '$2'"
+  fi
+}
+
 run_case() {
   local name="$1"
   CASE_DIR="$(mktemp -d)"
@@ -582,7 +601,7 @@ t_escalate_continues_when_disable_auto_fails() {
 # #63: escalate adds agent-waiting on a Renovate PR too, so the owner's reply
 # reaches respond, and the comment says what a reply does.
 t_escalate_renovate_pr_gets_agent_waiting() {
-  fixtures escalate-renovate-author review-result
+  fixtures escalate-renovate-author review-renovate-no-upgrade-issue review-result
   run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=human PROTECTED_PATHS=
   expect_status 0
   expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human,agent-waiting'
@@ -592,7 +611,7 @@ t_escalate_renovate_pr_gets_agent_waiting() {
 # #63: a passing Renovate review that the protected-paths check turns into
 # human is for merging, not replying: only ready-for-human, no reply path.
 t_escalate_renovate_protected_path_override_gets_only_ready_for_human() {
-  fixtures escalate-renovate-author review-protected-path review-result
+  fixtures escalate-renovate-author review-protected-path review-renovate-no-upgrade-issue review-result
   run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=pass
   expect_status 0
   expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
@@ -602,7 +621,7 @@ t_escalate_renovate_protected_path_override_gets_only_ready_for_human() {
 
 # #63: a PR by anyone else gets only ready-for-human.
 t_escalate_other_pr_gets_only_ready_for_human() {
-  fixtures escalate-other-author review-result
+  fixtures escalate-other-author review-renovate-no-upgrade-issue review-result
   run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=human PROTECTED_PATHS=
   expect_status 0
   expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
@@ -860,14 +879,152 @@ t_review_follow_ups_filed_when_changes_escalates_off_an_agent_branch() {
 t_review_follow_ups_ignored_on_renovate() {
   write_review_files
   printf '[{"title": "Deferred cleanup", "body": "Do it later."}]\n' >"$CASE_DIR/follow-ups.json"
-  fixtures review-follow-ups review-result
+  fixtures review-follow-ups review-renovate-no-upgrade-issue review-result
   run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=pass PROTECTED_PATHS= "${follow_up_env[@]}"
   expect_status 0
-  expect_no_call 'issue list *'
+  # Only the upgrade-issue lookup (#234) lists issues; the follow-ups don't.
+  expect_call_count 1 'issue list *'
+  expect_call 'issue list -R soodoh/example --state open --limit 500 --json number,author,body'
   expect_no_call 'issue create *'
   expect_no_call 'api -X PATCH *'
   expect_stderr '::notice::ignoring review follow-ups on a renovate PR*'
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
+}
+
+## Renovate upgrade issues in scripts/review-result.sh (open_issue_for_pr, file_upgrade_issue)
+
+# #234: while the PR's upgrade issue is open (an App issue whose marker line
+# may sit below the is_spec note, #215), every verdict but error fails the
+# check and names the issue, turns auto-merge off, and files, labels and pings
+# nothing.
+t_review_renovate_waits_on_an_open_upgrade_issue() {
+  local verdict
+  printf '## Standards\n\nFine.\n' >"$CASE_DIR/body.md"
+  for verdict in pass changes human; do
+    fixtures review-renovate-upgrade-issue review-renovate-changes review-result
+    : >"$CASE_DIR/gh.log"
+    run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT="$verdict" PROTECTED_PATHS= "BODY_FILE=$CASE_DIR/body.md"
+    expect_status 0
+    expect_call "api -X POST repos/soodoh/example/check-runs * <<< *\"conclusion\": \"failure\"*\"title\": \"Waiting on upgrade issue #20\"*\"summary\": \"Upgrade issue #20 is open and makes this upgrade on an agent branch, so this PR doesn't merge. Review ($verdict): Looks good\"*"
+    expect_call 'pr comment 7 -R soodoh/example --body-file * <<< ## Agent review: Waiting on upgrade issue #20\n\nReviewed commit abc123.*'
+    expect_call 'pr merge 7 -R soodoh/example --disable-auto'
+    expect_no_call 'issue create *'
+    expect_no_call 'pr edit *'
+    expect_no_call 'issue edit *'
+    expect_no_call 'pr comment 7 -R soodoh/example --body @soodoh*'
+    expect_no_call 'pr comment 7 -R soodoh/example --body Agent review found*'
+  done
+}
+
+# #234: a failed lookup posts no check run at all, so nothing can read as a pass.
+t_review_renovate_fails_before_the_check_run_when_issues_cannot_be_listed() {
+  fixtures review-renovate-issue-list-fails review-result
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=pass PROTECTED_PATHS=
+  expect_status 1
+  expect_no_call 'api -X POST repos/soodoh/example/check-runs *'
+  expect_stderr '::error::could not list the open issues of soodoh/example*'
+}
+
+# #234: an error verdict stays cancelled and doesn't look for the issue; agent
+# PRs never look for one.
+t_review_lookup_is_only_for_renovate_verdicts() {
+  fixtures review-result
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=error PROTECTED_PATHS=
+  expect_status 0
+  expect_no_call 'issue list *'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "cancelled"*'
+  fixtures review-no-protected-path review-result
+  : >"$CASE_DIR/gh.log"
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=pass
+  expect_no_call 'issue list *'
+  expect_no_call '*timeline*'
+}
+
+# #214, #215: issues that only look like the upgrade issue (by the owner, a URL
+# in prose, a bare-slug author, a line with more after the URL, pull/70) don't
+# stop a changes verdict from filing it. The findings keep everything above a
+# `## Not part of this upgrade` section, which stays only in the PR comment
+# (#187).
+# shellcheck disable=SC2016 # literal backticks in markdown
+t_review_renovate_changes_files_the_upgrade_issue_without_non_upgrade_notes() {
+  printf '## Standards\n\nRename `foo` to `bar` in src/a.ts.\n\n## Not part of this upgrade\n\nThe lockfile drifts; run this script.\n' >"$CASE_DIR/body.md"
+  fixtures review-renovate-no-upgrade-issue review-renovate-changes review-result
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=changes PROTECTED_PATHS= "BODY_FILE=$CASE_DIR/body.md"
+  expect_status 0
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"title": "Changes requested by agent review"*'
+  expect_call 'issue create -R soodoh/example --title Upgrade jsdom to v31 --body-file * --label enhancement --label ready-for-agent <<< Renovate PR: https://github.com/soodoh/example/pull/7\n\n*### Review findings\n\nNotes on problems outside this upgrade were left out of this issue. They are in the agent review comment on the Renovate PR.\n\n#### Standards\n\nRename `foo` to `bar` in src/a.ts.'
+  expect_no_call 'issue create * <<< *lockfile drifts*'
+  expect_call 'pr comment 7 -R soodoh/example --body-file * <<< *## Not part of this upgrade\n\nThe lockfile drifts; run this script.'
+  expect_call 'pr comment 7 -R soodoh/example --body Agent review found a migration this upgrade needs, so it is filed as https://github.com/soodoh/example/issues/30. *'
+}
+
+# #187: without the section, the issue body is as before (no "left out" line);
+# a heading inside a closed fence cuts nothing.
+# shellcheck disable=SC2016 # literal backticks in markdown
+t_review_renovate_changes_keeps_findings_without_the_section() {
+  printf '## Standards\n\nRename it.\n' >"$CASE_DIR/body.md"
+  fixtures review-renovate-no-upgrade-issue review-renovate-changes review-result
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=changes PROTECTED_PATHS= "BODY_FILE=$CASE_DIR/body.md"
+  expect_status 0
+  expect_call 'issue create * <<< *### Review findings\n\n#### Standards\n\nRename it.'
+  expect_no_call 'issue create * <<< *left out*'
+  printf '## Standards\n\n```md\n## Not part of this upgrade\n```\n\nRename it.\n' >"$CASE_DIR/body.md"
+  : >"$CASE_DIR/gh.log"
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=changes PROTECTED_PATHS= "BODY_FILE=$CASE_DIR/body.md"
+  expect_status 0
+  expect_call 'issue create * <<< *### Review findings\n\n#### Standards\n\n```md\n## Not part of this upgrade\n```\n\nRename it.'
+  expect_no_call 'issue create * <<< *left out*'
+}
+
+# #187: the is_spec check still runs on the kept findings.
+# shellcheck disable=SC2016 # literal backticks in markdown
+t_review_renovate_changes_still_holds_spec_like_findings() {
+  printf '## Standards\n\n```\n## Out of Scope\n```\n\n## Not part of this upgrade\n\nElsewhere.\n' >"$CASE_DIR/body.md"
+  fixtures review-renovate-no-upgrade-issue review-renovate-changes-spec review-renovate-changes review-result
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=changes PROTECTED_PATHS= "BODY_FILE=$CASE_DIR/body.md"
+  expect_status 0
+  expect_call 'issue create -R soodoh/example --title Upgrade jsdom to v31 --body-file * --label enhancement --label ready-for-human <<< Filed `ready-for-human` instead of `ready-for-agent`*left out of this issue*## Out of Scope*'
+  expect_no_call 'issue create * <<< *Elsewhere*'
+}
+
+# #235: a final pass on a Renovate PR removes the escalation labels the App added.
+t_review_renovate_pass_clears_a_stale_escalation() {
+  fixtures review-renovate-stale-hold review-renovate-no-upgrade-issue review-result
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=pass PROTECTED_PATHS=
+  expect_status 0
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
+  expect_call_order 'api -X POST repos/soodoh/example/check-runs *' 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human'
+  # The held-PR pass rule (#100) still turns auto-merge off first.
+  expect_call_order 'pr merge 7 -R soodoh/example --disable-auto' 'api -X POST repos/soodoh/example/check-runs *'
+  expect_no_call 'pr merge 7 -R soodoh/example --auto*'
+  has_line "$CASE_DIR/summary" 'PR #7 passed review: removed the stale escalation labels agent-waiting,ready-for-human.' ||
+    fail "label removal not reported in the step summary"
+}
+
+# #235: agent-waiting the owner added last stays.
+t_review_renovate_pass_keeps_a_label_the_owner_added() {
+  fixtures review-renovate-owner-hold review-renovate-stale-hold review-renovate-no-upgrade-issue review-result
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=pass PROTECTED_PATHS=
+  expect_status 0
+  expect_no_call 'issue edit *'
+  expect_stderr 'agent-waiting on PR #7 was added by soodoh; leaving it'
+}
+
+# #235: a failed label or timeline read warns, removes nothing and still exits 0.
+t_review_renovate_pass_leaves_the_labels_when_reads_fail() {
+  fixtures review-renovate-timeline-fails review-renovate-stale-hold review-renovate-no-upgrade-issue review-result
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=pass PROTECTED_PATHS=
+  expect_status 0
+  expect_no_call 'issue edit *'
+  expect_stderr '::warning::could not read who added agent-waiting to PR #7; leaving it'
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "success"*'
+  fixtures review-labels-unreadable review-renovate-stale-hold review-renovate-no-upgrade-issue review-result
+  : >"$CASE_DIR/gh.log"
+  run scripts/review-result.sh "${review_env[@]}" KIND=renovate VERDICT=pass PROTECTED_PATHS=
+  expect_status 0
+  expect_no_call 'issue edit *'
+  expect_no_call '*timeline*'
+  expect_stderr '::warning::could not read the labels of PR #7; leaving any escalation labels'
 }
 
 # At most 5 issues per review; each one left over is named in a warning, and
@@ -986,7 +1143,10 @@ t_pr_closed_unmerged_closes_issue_not_planned() {
 
 respond_env=(REPO=soodoh/example NUMBER=7 COMMENTER=soodoh AGENT_DISPATCH_WORKFLOW=agents.yml)
 
-t_respond_agent_pr_resumes_and_turns_auto_merge_on() {
+# #203: respond never turns auto-merge on, whatever AUTO_MERGE says (the fix's
+# rereview-owner job does, after the session). #238: the closing issues lose
+# ready-for-human only after the dispatch is accepted.
+t_respond_agent_pr_resumes_without_turning_auto_merge_on() {
   fixtures respond-agent-pr
   run scripts/respond.sh "${respond_env[@]}" AUTO_MERGE=true
   expect_status 0
@@ -994,8 +1154,11 @@ t_respond_agent_pr_resumes_and_turns_auto_merge_on() {
   expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human'
   expect_call 'issue edit 12 -R soodoh/example --remove-label ready-for-human'
   expect_call 'issue edit 13 -R soodoh/example --remove-label ready-for-human'
-  expect_call 'pr merge 7 -R soodoh/example --auto --squash'
   expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=owner'
+  expect_call_order 'issue edit 7 *' 'workflow run *'
+  expect_call_order 'workflow run *' 'issue edit 12 *'
+  expect_no_call 'pr merge *'
+  expect_no_call 'issue comment *'
 }
 
 t_respond_agent_pr_leaves_auto_merge_off() {
@@ -1007,13 +1170,132 @@ t_respond_agent_pr_leaves_auto_merge_off() {
   expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=owner'
 }
 
+# #217: a dry run reads the PR's head branch too, since the stage depends on it.
 t_respond_dry_run_only_reads() {
   fixtures respond-agent-pr
   run scripts/respond.sh "${respond_env[@]}" AUTO_MERGE=true DRY_RUN=1
   expect_status 0
   expect_output 'stage=fix'
-  expect_call_count 1 '*'
+  expect_call_count 2 '*'
   expect_call 'api repos/soodoh/example/issues/7'
+  expect_call 'api repos/soodoh/example/pulls/7 --jq .head.ref'
+}
+
+# #204: a ready-for-human the owner added by hand (the latest labeled event is
+# theirs) stays on the PR and its issues; fix still runs on the reply.
+t_respond_agent_pr_keeps_a_hold_the_owner_added() {
+  fixtures respond-agent-pr-owner-hold respond-agent-pr
+  run scripts/respond.sh "${respond_env[@]}" AUTO_MERGE=true
+  expect_status 0
+  expect_output 'stage=fix'
+  expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting'
+  expect_no_call '*--remove-label *ready-for-human*'
+  expect_no_call 'api graphql *'
+  expect_no_call 'pr merge *'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=owner'
+  expect_stderr '::notice::ready-for-human on #7 was added by soodoh; keeping it'
+  has_line "$CASE_DIR/summary" '*kept the ready-for-human hold on the PR and its issues.' ||
+    fail "kept hold not reported in the step summary"
+}
+
+# #204: when the timeline can't be read, keep the hold and still dispatch fix.
+t_respond_agent_pr_keeps_the_hold_when_the_timeline_fails() {
+  fixtures respond-agent-pr-timeline-fails respond-agent-pr-owner-hold respond-agent-pr
+  run scripts/respond.sh "${respond_env[@]}" AUTO_MERGE=true
+  expect_status 0
+  expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting'
+  expect_no_call '*--remove-label *ready-for-human*'
+  expect_no_call 'pr merge *'
+  expect_stderr '::warning::could not read who added ready-for-human to #7; keeping it'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=owner'
+}
+
+# #238: a failed dispatch puts the labels back, tells the owner (with the run
+# link) and fails, so the next reply retries. The closing issues keep
+# ready-for-human and auto-merge stays as it was.
+t_respond_agent_pr_restores_the_labels_when_the_dispatch_fails() {
+  fixtures respond-agent-pr-dispatch-fails respond-agent-pr
+  run scripts/respond.sh "${respond_env[@]}" AUTO_MERGE=true \
+    GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=soodoh/example GITHUB_RUN_ID=42
+  expect_status 1
+  expect_call_order 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human' 'workflow run *'
+  expect_call_order 'workflow run *' 'issue edit 7 -R soodoh/example --add-label agent-waiting,ready-for-human'
+  # shellcheck disable=SC2016 # literal backticks in the comment
+  expect_call 'issue comment 7 -R soodoh/example --body @soodoh Your reply was not acted on: starting `fix` failed (https://github.com/soodoh/example/actions/runs/42). Reply again to retry.'
+  expect_no_call 'issue edit 1* *'
+  expect_no_call 'api graphql *'
+  expect_no_call 'pr merge *'
+  expect_stderr '::error::could not dispatch fix for #7; put agent-waiting,ready-for-human back on it'
+}
+
+# #238: a PR without ready-for-human (a session asked a question) gets only
+# agent-waiting back, and the comment leaves out the run link outside Actions.
+t_respond_agent_pr_restores_only_the_labels_it_had() {
+  fixtures respond-agent-pr-waiting-only respond-agent-pr-dispatch-fails respond-agent-pr
+  run scripts/respond.sh "${respond_env[@]}"
+  expect_status 1
+  expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human'
+  expect_call 'issue edit 7 -R soodoh/example --add-label agent-waiting'
+  expect_no_call '*timeline*'
+  # shellcheck disable=SC2016 # literal backticks in the comment
+  expect_call 'issue comment 7 -R soodoh/example --body @soodoh Your reply was not acted on: starting `fix` failed. Reply again to retry.'
+}
+
+# #238: when putting the labels back and commenting fail too, both warn and the
+# script still fails for the dispatch.
+t_respond_failed_restore_still_fails() {
+  fixtures respond-restore-fails respond-agent-pr-dispatch-fails respond-agent-pr
+  run scripts/respond.sh "${respond_env[@]}"
+  expect_status 1
+  expect_stderr '::warning::could not put agent-waiting,ready-for-human back on #7'
+  expect_stderr '::warning::could not tell soodoh on #7 that the dispatch failed'
+  expect_stderr '::error::could not dispatch fix for #7*'
+}
+
+t_respond_issue_resumes_implement() {
+  fixtures respond-issue
+  run scripts/respond.sh "${respond_env[@]}"
+  expect_status 0
+  expect_output 'stage=implement'
+  expect_call_order 'issue edit 7 -R soodoh/example --remove-label agent-waiting' 'workflow run agents.yml -R soodoh/example --ref main -f task=implement -f number=7 -f reason=owner-replied'
+  expect_no_call 'issue comment *'
+}
+
+# #238: the same on an issue path.
+t_respond_issue_restores_agent_waiting_when_the_dispatch_fails() {
+  fixtures respond-issue-dispatch-fails respond-issue
+  run scripts/respond.sh "${respond_env[@]}"
+  expect_status 1
+  expect_call_order 'issue edit 7 -R soodoh/example --remove-label agent-waiting' 'workflow run *'
+  expect_call_order 'workflow run *' 'issue edit 7 -R soodoh/example --add-label agent-waiting'
+  # shellcheck disable=SC2016 # literal backticks in the comment
+  expect_call 'issue comment 7 -R soodoh/example --body @soodoh Your reply was not acted on: starting `implement` failed. Reply again to retry.'
+}
+
+# #217: an App PR off an issue branch (escalated before escalate stopped giving
+# it agent-waiting) gets no fix, which the gate would refuse: only agent-waiting
+# comes off, and ready-for-human and auto-merge stay as they were.
+t_respond_agent_pr_off_an_issue_branch_dispatches_nothing() {
+  fixtures respond-agent-pr-non-issue respond-agent-pr
+  run scripts/respond.sh "${respond_env[@]}" AUTO_MERGE=true
+  expect_status 0
+  expect_output 'stage=none'
+  expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting'
+  expect_no_call '*ready-for-human*'
+  expect_no_call 'workflow run *'
+  expect_no_call 'pr merge *'
+  expect_stderr '::notice::PR #7 is on skills-sync, not an issue branch*'
+  has_line "$CASE_DIR/summary" 'PR #7 is on skills-sync, not an issue branch*' || fail "skip not reported in the step summary"
+}
+
+# #217: an unreadable head branch keeps the old behaviour; the gate still guards.
+t_respond_agent_pr_with_an_unreadable_head_dispatches_fix() {
+  fixtures respond-agent-pr-head-unreadable respond-agent-pr
+  run scripts/respond.sh "${respond_env[@]}"
+  expect_status 0
+  expect_output 'stage=fix'
+  expect_stderr '::warning::could not read the head branch of PR #7*'
+  expect_call 'workflow run agents.yml -R soodoh/example --ref main -f task=fix -f number=7 -f reason=owner'
 }
 
 ## scripts/respond.sh on an escalated Renovate PR (#63)
@@ -1070,18 +1352,64 @@ t_respond_renovate_pr_dry_run_only_reads() {
   expect_call 'api repos/soodoh/example/issues/7'
 }
 
-# A second reply, or an open issue that already links the PR: nothing is filed
-# or commented, and the labels still come off because the reply settles it.
-t_respond_renovate_pr_with_an_open_issue_files_nothing() {
+# #212: a reply while an upgrade issue is open is added to that issue's body as
+# a new quoted decision (the reply wins where it conflicts), the PR links it,
+# and the labels come off. The issue's labels and title don't change.
+# shellcheck disable=SC2016 # literal backticks in markdown
+t_respond_renovate_pr_with_an_open_issue_adds_the_reply_to_it() {
   fixtures respond-renovate-existing respond-renovate-pr
   run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99
   expect_status 0
+  expect_output 'stage=upgrade-issue'
+  expect_call_count 1 'api graphql *'
+  expect_call 'api repos/soodoh/example/issues/20 --jq .body // ""'
+  expect_call 'issue edit 20 -R soodoh/example --body-file * <<< Renovate PR: https://github.com/soodoh/example/pull/7\n\n### Review findings\n\nRename the option.\n\nThe owner replied on https://github.com/soodoh/example/pull/7 after agent review escalated it again. Their reply, quoted below, is the decision. Where it conflicts with earlier findings or decisions in this issue, it wins.\n\n### Decision\n\n> Go ahead, but keep the old option.\n> \n> ## Out of Scope\n> the docs\n> \n> ```\n> ## Non-Goals\n> ```'
+  expect_call_count 1 'issue edit 20 *'
   expect_no_call 'issue create *'
+  expect_call 'pr comment 7 -R soodoh/example --body Your reply is added to https://github.com/soodoh/example/issues/20 as a decision *'
+  expect_call_order 'issue edit 20 *' 'pr comment 7 *'
+  expect_call_order 'pr comment 7 *' 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human'
+  has_line "$CASE_DIR/summary" 'Owner replied on #7; added the reply to upgrade issue https://github.com/soodoh/example/issues/20.' ||
+    fail "the issue the reply went to is not named in the step summary"
+}
+
+# #212: without COMMENT_ID the owner's latest comment is the decision there too.
+# shellcheck disable=SC2016 # literal backticks in markdown
+t_respond_renovate_pr_with_an_open_issue_uses_the_latest_owner_comment() {
+  fixtures respond-renovate-latest respond-renovate-existing respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}"
+  expect_status 0
+  expect_call 'issue edit 20 -R soodoh/example --body-file * <<< *### Decision\n\n> Upgrade it.\n> \n> Keep `old` flag.'
+}
+
+# #212: a failed body read or edit fails the run before the PR comment and the
+# labels, so the owner can reply again.
+t_respond_renovate_pr_keeps_the_labels_when_the_issue_edit_fails() {
+  fixtures respond-renovate-existing-edit-fails respond-renovate-existing respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99
+  expect_status 1
+  expect_stderr '::error::could not add the reply to upgrade issue #20*'
   expect_no_call 'pr comment *'
-  expect_no_call 'api graphql *'
-  expect_call 'issue edit 7 -R soodoh/example --remove-label agent-waiting,ready-for-human'
-  has_line "$CASE_DIR/summary" 'Upgrade issue #20 already open for https://github.com/soodoh/example/pull/7; filed nothing.' ||
-    fail "existing issue not reported in the step summary"
+  expect_no_call 'issue edit 7 *'
+  fixtures respond-renovate-existing-read-fails respond-renovate-existing respond-renovate-pr
+  : >"$CASE_DIR/gh.log"
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99
+  expect_status 1
+  expect_no_call 'issue edit *'
+  expect_no_call 'pr comment *'
+}
+
+# #214, #215: only an App issue with a `Renovate PR: <url>` line is the upgrade
+# issue. The owner's issue with that line, an App issue that mentions the URL in
+# prose, a bare-slug author, a line with more after the URL and a line for
+# pull/70 don't count, so the reply files a new issue.
+t_respond_renovate_pr_ignores_issues_that_are_not_its_upgrade_issue() {
+  fixtures respond-renovate-not-upgrade-issues respond-renovate-pr
+  run scripts/respond.sh "${respond_env[@]}" COMMENT_ID=99
+  expect_status 0
+  expect_call_count 1 'issue create *'
+  expect_no_call 'issue edit 2* *'
+  expect_call 'pr comment 7 -R soodoh/example --body Your reply is filed as https://github.com/soodoh/example/issues/20 *'
 }
 
 # The issue exists, so a failed link comment only warns and the labels come off.
@@ -1218,6 +1546,47 @@ t_owner_fix_closed_pr_is_left_alone() {
   expect_status 0
   expect_no_call 'workflow run *'
   has_line "$CASE_DIR/summary" '- #7 is MERGED: no re-review needed.' || fail "state not reported in the step summary"
+}
+
+# #203: auto-merge comes back on here, after a successful owner session, on an
+# open PR with no hold, whether the head moved or not (after the dispatch).
+t_owner_fix_turns_auto_merge_on_after_a_successful_session() {
+  fixtures owner-fix-auto-merge owner-fix-unchanged
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}" AUTO_MERGE=true OUTCOME=success
+  expect_status 0
+  expect_call_order 'workflow run agents.yml -R soodoh/example --ref main -f task=review -f number=7 -f reason=' 'pr merge 7 -R soodoh/example --auto --squash'
+  has_line "$CASE_DIR/summary" '- #7: turned auto-merge back on.' || fail "auto-merge not reported in the step summary"
+  fixtures owner-fix-auto-merge owner-fix-moved
+  : >"$CASE_DIR/gh.log"
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}" AUTO_MERGE=true OUTCOME=success
+  expect_status 0
+  expect_no_call 'workflow run *'
+  expect_call 'pr merge 7 -R soodoh/example --auto --squash'
+}
+
+# #203: no auto-merge when the caller turns it off, the session didn't succeed,
+# the PR is held again or it is closed.
+t_owner_fix_leaves_auto_merge_off() {
+  fixtures owner-fix-auto-merge owner-fix-unchanged
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}" OUTCOME=success
+  expect_status 0
+  expect_call 'workflow run *'
+  expect_no_call 'pr merge *'
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}" AUTO_MERGE=false OUTCOME=success
+  expect_no_call 'pr merge *'
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}" AUTO_MERGE=true OUTCOME=failure
+  expect_status 0
+  expect_no_call 'pr merge *'
+  has_line "$CASE_DIR/summary" "- #7: the session ended failure, so it may not have acted on the owner's reply; auto-merge stays off." ||
+    fail "failed session not reported in the step summary"
+  fixtures owner-fix-auto-merge owner-fix-held
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}" AUTO_MERGE=true OUTCOME=success
+  expect_no_call 'pr merge *'
+  has_line "$CASE_DIR/summary" '- #7: auto-merge stays off while it is held.' || fail "held PR not reported in the step summary"
+  fixtures owner-fix-auto-merge owner-fix-closed
+  run scripts/owner-fix-result.sh "${owner_fix_env[@]}" AUTO_MERGE=true OUTCOME=success
+  expect_status 0
+  expect_no_call 'pr merge *'
 }
 
 ## owner_hold skips (scripts/lib/common.sh, #65)

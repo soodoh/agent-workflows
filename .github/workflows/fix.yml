@@ -18,6 +18,10 @@ on:
         description: Dependency install command. Empty uses vars.AGENT_SETUP_COMMAND, then bun install --frozen-lockfile. "none" skips it.
         type: string
         default: ""
+      auto-merge:
+        description: After a reason=owner fix whose session succeeded, turn auto-merge back on for the PR unless it is held again. Off leaves the PR for the owner to merge or close. Other reasons ignore it.
+        type: boolean
+        default: true
     secrets:
       AGENT_APP_PRIVATE_KEY:
         required: false
@@ -242,7 +246,8 @@ jobs:
   # that asked the owner again (agent-waiting) waits for the reply. Runs in its
   # own job with a freshly minted token, like escalate-conflict, for an owner
   # fix whose setup succeeded and found the PR open, whatever the session's
-  # outcome.
+  # outcome. It also turns auto-merge back on (inputs.auto-merge) once a
+  # successful session has acted on the reply; respond leaves it off.
   rereview-owner:
     needs: [gate, fix]
     if: always() && inputs.reason == 'owner' && needs.fix.outputs.setup-outcome == 'success' && needs.fix.outputs.pr-open != 'false'
@@ -269,15 +274,20 @@ jobs:
           skip-token-revoke: true # zizmor: ignore[github-app] -- revoked by the revoke-token step
           # actions: dispatching review through the caller workflow.
           permission-actions: write
-          permission-pull-requests: read
+          # contents and pull_requests: turning auto-merge back on (#52, #110).
+          # This job runs no session.
+          permission-contents: write
+          permission-pull-requests: write
 
-      - name: Re-review if the owner's reply pushed nothing
+      - name: Re-review if the owner's reply pushed nothing, and resume auto-merge
         if: always() && steps.rereview-token.outcome == 'success'
         env:
           GH_TOKEN: ${{ steps.rereview-token.outputs.token }}
           REPO: ${{ github.repository }}
           PR: ${{ needs.gate.outputs.number }}
           HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
+          OUTCOME: ${{ needs.fix.outputs.session-outcome }}
+          AUTO_MERGE: ${{ inputs.auto-merge }}
         run: '"$AGENT_WORKFLOWS_DIR/scripts/owner-fix-result.sh"'
 
       # Last step: the token is useless once the job ends.
