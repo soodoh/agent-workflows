@@ -139,3 +139,36 @@ openfit's visual suites pass under the rootless daemon, so it renders the same p
 - [Probe run 48472942569](https://github.com/soodoh/agent-workflows/actions/runs/48472942569) (jobs `ld-preload`, `composite-output`, `drop-root`).
 - [Probe run 48473562528](https://github.com/soodoh/agent-workflows/actions/runs/48473562528) (worker memory before and after the drop, sudoers contents).
 - [PR #114 body](https://github.com/soodoh/agent-workflows/pull/114), the Evidence section.
+
+## The runner install after root is dropped
+
+**Fact.** The session's user, `runner`, can change the code the runner worker loads later in the job, and can swap the whole install. `scripts/drop-root.sh` locks it (see [`scripts/lib/runner-lock.sh`](../../scripts/lib/runner-lock.sh)), and the job then runs and reports as before.
+
+| Check | Before the lock | After the lock |
+| --- | --- | --- |
+| Where the worker loads from and what it starts | `/proc/<Runner.Worker pid>/exe` is `~/actions-runner/cached/2.338.2/bin/Runner.Worker`. `externals` there is a symlink to `/opt/runner-cache/externals`, and every JS main and post step (`actions/checkout`, the probe's own action) ran `/opt/runner-cache/externals/node24/bin/node` | the same paths |
+| Ownership up the two paths | `bin/`, the install, `cached/`, `~/actions-runner` and `~` are `runner:runner`; `/home` is `root:root 755`. `externals` is `runner:runner 777`; `/opt/runner-cache` and `/opt` are `root:root 777` | both trees and their lock points are `root:root` without group or other write, except `_diag` |
+| Overwrite a `bin/*.dll` the worker hadn't loaded (`Apache.Arrow.dll`), then restore it | works | `Read-only file system` |
+| Create a file in, or open for writing a file in, `bin/` and each `externals/node*/bin/` (including `node` itself) | works | fails |
+| The same through `/proc/<Runner.Worker pid>/cwd`, which is the worker's `bin/` on the original mount | works | `Permission denied` (root ownership; the read-only mount doesn't cover this path) |
+| Rename `bin`, the install, `cached`, `externals` and each `node*/bin` | works (undone) | `Read-only file system` |
+| Rename the lock points `~/actions-runner` and `/opt/runner-cache` | works (undone) | `Device or resource busy` |
+| Rename `~`, `/home` and `/opt` | not tried (the parents `/home` and `/` are `root:root 755`) | `Permission denied` |
+| `fuse-overlayfs` (through setuid-root `/usr/bin/fusermount3`) mounted over a `runner`-owned directory in `~` | works. A FUSE mount over `~` hides every mount below it, so it would replace `~/actions-runner` | fails: `drop-root.sh` removes the setuid bit |
+| Setuid-root FUSE helpers in `/usr/bin` | `fusermount3` on both images, `ntfs-3g` on `ubuntu-latest` | none |
+| `.credentials`, `.runner`, `.agent` (no `.credentials_rsaparams` on either image) | `runner:runner 644` | `root:root 600`, still so in the last post step |
+| `_diag` | writable | writable (a read-write bind mount on top); the probe created a file there |
+| Later JS step (`actions/checkout`), every post step, a deliberate failing step | n/a | all ran; the jobs ended `success`, or `failure` with the failing step marked, and their logs are complete through `Complete job` |
+
+Assemblies the worker maps late: in a job that started with 93 to 95 of the 213 `bin/*.dll` mapped, a poller that read `/proc/<Runner.Worker pid>/maps` every 0.2 s from the first `run:` step to the last post step saw one more: `System.Net.Quic.dll`, in three of the four jobs (success and failure). Nothing after the last post step was observed, and a cancelled job wasn't tried.
+
+The read-only bind mounts are `shared:1` like `/`, so the read-write `_diag` mount also propagates a read-only copy of `_diag` onto `/` at the same path, under the `~/actions-runner` mount. Path lookups from `/` reach the read-write copy.
+
+**Conditions.** Probe on `ubuntu-latest` (26.04) and `ubuntu-24.04`, runner 2.338.2, with `on: push` to a throwaway `agent/113-probe` branch (since deleted), `permissions: {}`, no secrets, and a `fail` matrix of `false` and `true`. It ran PR #226's `drop-root.sh` after the "before" checks. Also checked by hand as `runner` on PR #226's implement runner, and again on its fix [run 48521297740](https://github.com/soodoh/agent-workflows/actions/runs/48521297740) (`ubuntu-latest` 26.04, after #114's drop, setuid bits still set): `ntfs-3g` mounted an 8 MB NTFS image file as `runner`; `fuse-overlayfs` over root-owned `/opt/primer` (mode 777) failed with `Permission denied`, so a mount point `runner` can write but doesn't own is refused; an outer `fuse-overlayfs` mount hid a FUSE mount below it; `externals/node24`, its `bin/` and `bin/node` were `runner:runner 777`; and `getfacl` showed an ACL on `/opt/runner-cache` giving `runner` rwx, also as default (`/opt` has only the default entry).
+
+Not covered: each probe job ran for under 20 seconds, so nothing yet shows the listener or worker never re-reads the credential files, now `root:root 600`, later in a long job. The probe also didn't start rootless Docker after the lock. The after-merge smoke and the first long agent runs are the first checks of both ([#225](https://github.com/soodoh/agent-workflows/issues/225)). A full `find / -xdev` for setuid files took over two minutes on a fresh runner, so `runner-lock.sh` looks only in `/usr/bin`, `/usr/sbin`, `/usr/local/bin` and `/usr/local/sbin`.
+
+**Evidence.**
+- [Probe run 48518217395](https://github.com/soodoh/agent-workflows/actions/runs/48518217395): steps `(b) before the lock`, `drop-root.sh` and `(c) after the lock`, then the probe action's post step for the late loads, credential modes and mounts.
+- [Probe run 48517458193](https://github.com/soodoh/agent-workflows/actions/runs/48517458193): the first run, which stopped in its first step but logged the ancestor modes, the credential files and the setuid helpers before the lock.
+- [PR #226 body](https://github.com/soodoh/agent-workflows/pull/226), the Evidence section: the commands and output of the hand checks above.
