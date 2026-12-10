@@ -1,8 +1,8 @@
 name: Revoke the Agent App token
 description: >-
   Revoke an installation token minted by agent-setup or scripts/app-token.sh.
-  Use it as the last step of every job that runs an agent session, with
-  `if: always()`. It holds only the token, never the App private key. An empty
+  Use it as the last step of every job that runs an agent session (in smoke,
+  just before the check that the token is revoked), with `if: always()`. It holds only the token, never the App private key. An empty
   token (setup failed before minting) is skipped, and a failed revocation only
   warns.
 

@@ -15,13 +15,14 @@
 # session runs without Docker.
 #
 # Environment:
-#   ROOTLESS_DOCKER_WAIT  seconds to wait for the daemon to answer (default 60)
+#   ROOTLESS_DOCKER_WAIT  seconds to wait for the daemon to answer (default 60),
+#                         a deadline that includes each `docker info` try
 #   RUNNER_TEMP           directory for the daemon log, rootless-docker.log
 #                         (default /tmp)
-#   GITHUB_ENV            DOCKER_HOST is appended here when set
+#   GITHUB_ENV            DOCKER_HOST=unix:///run/user/<uid>/docker.sock is
+#                         appended here once the daemon answers
 #
-# Output: docker-host=unix:///run/user/<uid>/docker.sock, or docker-host= when
-# the session gets no Docker.
+# Output: none; later steps read DOCKER_HOST from the environment.
 set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -35,7 +36,6 @@ log_file="${RUNNER_TEMP:-/tmp}/rootless-docker.log"
 
 no_docker() {
   warn "Sessions will run without Docker: $*"
-  out docker-host ""
   exit 0
 }
 
@@ -51,22 +51,31 @@ PATH="/usr/bin:$PATH" DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns \
   >"$log_file" 2>&1 </dev/null &
 pid=$!
 
-for ((i = 0; i < wait_s; i++)); do
-  if DOCKER_HOST="$host" timeout 5 docker info >/dev/null 2>&1; then
+# A deadline, not a try count: a `docker info` that hangs on a socket that
+# accepts but doesn't answer uses up the wait too.
+start=$SECONDS
+deadline=$((start + wait_s))
+while ((SECONDS < deadline)); do
+  left=$((deadline - SECONDS))
+  if DOCKER_HOST="$host" timeout "$((left < 5 ? left : 5))" docker info >/dev/null 2>&1; then
     if [[ -n "${GITHUB_ENV:-}" ]]; then
       printf 'DOCKER_HOST=%s\n' "$host" >>"$GITHUB_ENV"
     fi
-    log "Rootless Docker is up after ${i}s: DOCKER_HOST=$host (log: $log_file)."
-    out docker-host "$host"
+    log "Rootless Docker is up after $((SECONDS - start))s: DOCKER_HOST=$host (log: $log_file)."
     exit 0
   fi
   kill -0 "$pid" 2>/dev/null || break
   sleep 1
 done
 
+if kill -0 "$pid" 2>/dev/null; then
+  reason="rootless dockerd did not answer within ${wait_s}s"
+else
+  reason="rootless dockerd exited after $((SECONDS - start))s"
+fi
 kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
 if [[ -s "$log_file" ]]; then
   log "Last lines of $log_file:"
   tail -n 20 "$log_file" >&2
 fi
-no_docker "rootless dockerd did not answer within ${wait_s}s"
+no_docker "$reason"

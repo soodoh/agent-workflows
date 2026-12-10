@@ -108,7 +108,6 @@ runs:
   using: composite
   steps:
     - name: Check inputs
-      id: check
       shell: bash
       env:
         PERMS: >-

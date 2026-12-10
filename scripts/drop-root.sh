@@ -30,17 +30,23 @@
 # Root work in a consumer repo belongs in AGENT_SETUP_COMMAND, which runs
 # before this script.
 #
-# Environment: none. Needs curl and tar, and network access to
-# download.docker.com for step 3.
+# It refuses to run anywhere but a GitHub-hosted runner: elsewhere it would
+# delete the machine's own passwordless sudo rules. Don't dry-run it locally.
+#
+# Environment:
+#   GITHUB_ACTIONS      must be true (set by Actions)
+#   RUNNER_ENVIRONMENT  must be github-hosted (set by Actions)
+# Needs curl and tar, and network access to download.docker.com for step 3.
 set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-ROOTFUL_SOCKET=unix:///var/run/docker.sock
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] ||
+  die "drop-root.sh runs only on GitHub-hosted runners; it deletes the machine's passwordless sudo rules"
 
 # Step 3. Returns 1, after a warning, when anything fails; the caller goes on.
 install_rootless_extras() {
-  local version arch dir f
+  local version arch dir f target
   if ! command -v dockerd >/dev/null; then
     warn "no dockerd on the runner"
     return 1
@@ -61,10 +67,12 @@ install_rootless_extras() {
     return 1
   fi
   for f in "$dir"/docker-rootless-extras/*; do
-    if [[ "${f##*/}" == rootlesskit ]]; then
-      sudo install -m 0755 -o root -g root "$f" /usr/bin/rootlesskit || return 1
-    else
-      sudo install -m 0755 -o root -g root "$f" /usr/local/bin/ || return 1
+    target=/usr/local/bin/
+    [[ "${f##*/}" != rootlesskit ]] || target=/usr/bin/rootlesskit
+    if ! sudo install -m 0755 -o root -g root "$f" "$target"; then
+      warn "could not install ${f##*/} to $target"
+      rm -rf "$dir"
+      return 1
     fi
   done
   rm -rf "$dir"
@@ -117,7 +125,7 @@ if sudo -n true 2>/dev/null; then
   warn "sudo -n true still succeeds"
   fail=1
 fi
-if command -v docker >/dev/null && timeout 20 docker -H "$ROOTFUL_SOCKET" ps >/dev/null 2>&1; then
+if command -v docker >/dev/null && timeout 20 docker -H "$ROOTFUL_DOCKER_SOCKET" ps >/dev/null 2>&1; then
   warn "docker ps on the rootful socket still succeeds"
   fail=1
 fi

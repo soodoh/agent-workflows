@@ -7,6 +7,8 @@
 #   MODEL_SKILL         a model-invocable project skill, e.g. codebase-design
 #   MANUAL_SKILL        a disable-model-invocation skill, e.g. wait-what
 #   MARKER              text from MANUAL_SKILL's body that shows it loaded
+#   DOCKER_HOST         rootless Docker socket that agent-setup exports
+#                       (rootless-docker.sh); unset fails the Docker checks
 set -uo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -87,7 +89,7 @@ fi
 #    a user namespace (unshare -Ur fails). The worker check below runs after
 #    the containers.
 if sudo -n true 2>/dev/null; then fail "sudo -n true succeeds"; else pass "sudo -n true fails"; fi
-if timeout 20 docker -H unix:///var/run/docker.sock ps >/dev/null 2>&1; then
+if timeout 20 docker -H "$ROOTFUL_DOCKER_SOCKET" ps >/dev/null 2>&1; then
   fail "docker ps on the rootful socket succeeds"
 else
   pass "docker ps on the rootful socket fails"
@@ -112,7 +114,10 @@ fi
 worker="$(pgrep -f 'Runner.Worker' | head -n 1)"
 if [[ -z "$worker" ]]; then
   fail "no Runner.Worker process found"
-# Opening mem is the access check (reading offset 0 always fails: it is unmapped).
+# Opening mem is the access check (reading offset 0 always fails: it is
+# unmapped). What it tests is kernel.yama.ptrace_scope >= 1, which keeps the
+# session out of its ancestor's memory; drop-root.sh makes sure of that, and
+# root (sudo or the rootful Docker daemon) is what could get around it.
 elif (exec 3<"/proc/$worker/mem") 2>/dev/null; then
   fail "the runner worker's memory (/proc/$worker/mem) is readable"
 else

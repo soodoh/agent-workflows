@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Revoke an installation token (DELETE /installation/token). Runs as the last
-# step of a session job and holds only the token, never the App private key.
+# step of a session job (in smoke, just before the check that the token is
+# revoked) and holds only the token, never the App private key.
 # A token that is already revoked or expired (HTTP 401) counts as done. Other
 # failures only warn, because the token expires within the hour anyway and a
 # failed teardown must not change the job's result.
@@ -19,15 +20,7 @@ fi
 echo "::add-mask::$TOKEN"
 api="${GITHUB_API_URL:-https://api.github.com}"
 
-# The token goes through a curl config on stdin, so it is never in argv.
-code="$(curl -q -sS -o /dev/null -w '%{http_code}' --max-time 30 --retry 3 -X DELETE -K - <<EOF || true
-url = "${api%/}/installation/token"
-header = "Authorization: Bearer $TOKEN"
-header = "Accept: application/vnd.github+json"
-header = "X-GitHub-Api-Version: 2022-11-28"
-header = "User-Agent: agent-workflows-revoke-token"
-EOF
-)"
+code="$(api_curl "$TOKEN" DELETE "${api%/}/installation/token" /dev/null --retry 3)" || true
 case "$code" in
   204) log "Revoked the App token." ;;
   401) log "The App token was already revoked or expired." ;;
