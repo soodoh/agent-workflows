@@ -152,7 +152,7 @@ jobs:
             Re-reviews: find the latest earlier review by the Agent App with `gh api repos/${{ github.repository }}/issues/${{ needs.gate.outputs.number }}/comments --paginate --slurp | jq -r 'add | map(select(.user.login == "${{ vars.AGENT_BOT_LOGIN }}" and (.body | startswith("## Agent review")))) | last | .body // empty'`. If there is none, this is a first review: skip the rest of this section. Otherwise read it. The `Reviewed commit <sha>.` line directly under its heading names the commit it reviewed; read that one, because older comments contain copies of the line in their text.
             - Start `body` with a `## Previous findings` section that lists each finding from that comment and marks it resolved or not resolved, with a short reason. A previous finding that is still unresolved and blocking still counts toward "changes".
             - Label each new finding as introduced since that commit (check `git diff <sha>..HEAD`) or already present at that commit. If `<sha>` is not an ancestor of HEAD (`git merge-base --is-ancestor <sha> HEAD` fails, as after a rebase), compare by content instead and say so.
-            - Repeat in `follow_ups`, with the same title, each follow-up from that comment (in its body or its `### Follow-ups` list) that still applies. A round that sends the PR back for fixes files nothing, so the review of the fixed head is where it gets filed.
+            ${{ needs.gate.outputs.kind != 'renovate' && '- Repeat in `follow_ups`, with the same title, each follow-up raised in the body of that comment that still applies and is not already linked under its `### Follow-ups` list (those are filed). A round that sends the PR back for fixes files nothing, so the review of the fixed head is where it gets filed.' || '' }}
             This changes how you report, not the verdict rules below.
 
             Don't post comments or reviews yourself; the workflow publishes your result. End with structured output:
@@ -172,7 +172,7 @@ jobs:
             "Bash(sh:*)" "Bash(bash:*)" "Bash(zsh:*)" "Bash(python:*)" "Bash(python3:*)"
             "Bash(./*)" "Bash(git push:*)" "Bash(git commit:*)" "Bash(git config:*)" "Bash(git -c:*)"
             "Bash(gh pr review:*)" "Bash(gh pr merge:*)" "Bash(gh pr comment:*)" "Bash(gh issue comment:*)"
-            --json-schema '{"type":"object","additionalProperties":false,"required":["verdict","summary","body"],"properties":{"verdict":{"type":"string","enum":["pass","changes","human"]},"summary":{"type":"string","maxLength":600},"body":{"type":"string"},"follow_ups":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["title","body"],"properties":{"title":{"type":"string"},"body":{"type":"string"}}}}}}'
+            --json-schema '{"type":"object","additionalProperties":false,"required":["verdict","summary","body"],"properties":{"verdict":{"type":"string","enum":["pass","changes","human"]},"summary":{"type":"string","maxLength":600},"body":{"type":"string"},"follow_ups":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["title","body"],"properties":{"title":{"type":"string","maxLength":256},"body":{"type":"string"}}}}}}'
 
       - name: Summarize the session
         if: always() && steps.claude.outputs.execution_file != ''

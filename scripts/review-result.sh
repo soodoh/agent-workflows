@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Publish a review verdict: a PR comment, the agent-review check run on the
-# head SHA, then the follow-up (dispatch fix, hand the PR to the owner, or file
-# an upgrade issue for a Renovate PR).
+# head SHA, then the next step (dispatch fix, hand the PR to the owner, or file
+# an upgrade issue for a Renovate PR). On an agent PR's terminal review it also
+# files the review's follow_ups as needs-triage issues, before the check run.
 #
 # Environment:
 #   REPO, PR, HEAD_SHA   the pull request and the commit that was reviewed
@@ -123,8 +124,9 @@ fi
 # File the review's follow-ups before the check run, so they exist before an
 # approval can merge the PR. Nothing here may stop the check run or change the
 # verdict, so every failure only warns. Only a terminal review files them: a
-# changes round that dispatches fix leaves them in the comment, and the review
-# of the fixed head lists them again.
+# changes round that dispatches fix leaves them in the comment, and the
+# re-review prompt asks the review of the fixed head to repeat them in its own
+# follow_ups; one it doesn't repeat is not filed.
 terminal=0
 case "$VERDICT" in
   pass | human) terminal=1 ;;
