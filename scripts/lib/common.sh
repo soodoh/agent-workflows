@@ -177,12 +177,30 @@ caller_workflow() {
 }
 
 # dispatch REPO TASK NUMBER [REASON]: start the caller workflow on main.
+# Returns 0 once the dispatch is accepted. A 5xx from GitHub (`HTTP 5xx` in
+# gh's error output) is retried twice more, DISPATCH_RETRY_WAIT seconds apart
+# (default 5); any other failure returns non-zero at once, as does the third
+# 5xx.
 dispatch() {
-  local repo="$1" task="$2" number="$3" reason="${4:-}" wf
+  local repo="$1" task="$2" number="$3" reason="${4:-}" wf err try=1
   wf="$(caller_workflow)"
   log "dispatching $wf task=$task number=$number reason=$reason"
-  gh workflow run "$wf" -R "$repo" --ref main \
-    -f task="$task" -f number="$number" -f reason="$reason"
+  while :; do
+    # gh's stdout passes through; only its stderr is captured for the 5xx check.
+    if { err="$(gh workflow run "$wf" -R "$repo" --ref main \
+      -f task="$task" -f number="$number" -f reason="$reason" 2>&1 1>&3)"; } 3>&1; then
+      [[ -z "$err" ]] || log "$err"
+      return 0
+    fi
+    [[ -z "$err" ]] || log "$err"
+    if ((try < 3)) && grep -qE 'HTTP 5[0-9][0-9]' <<<"$err"; then
+      try=$((try + 1))
+      log "dispatch failed with a 5xx; retrying (try $try of 3)"
+      sleep "${DISPATCH_RETRY_WAIT:-5}"
+      continue
+    fi
+    return 1
+  done
 }
 
 # closing_issues REPO PR: issue numbers the PR closes.
@@ -344,7 +362,7 @@ review_failures() {
 CI_FIX_MARKER="<!-- agent:ci-fix -->"
 # Appended by the retro to each run-notes comment it reviewed.
 RETRO_MARKER="<!-- agent:retro-reviewed -->"
-# Posted on a PR before each conflict fix; the head SHA follows it.
+# Posted on a PR after each conflict fix is dispatched; the head SHA follows it.
 CONFLICT_FIX_MARKER="<!-- agent:conflict-fix -->"
 # Posted on an issue when an implement run ends without a PR.
 NO_PR_MARKER="<!-- agent:no-pr -->"
