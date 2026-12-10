@@ -1,0 +1,4 @@
+match: pr view 7 -R soodoh/example --json autoMergeRequest --jq *
+exit: 1
+stderr: HTTP 502: Bad Gateway (https://api.github.com/graphql)
+---

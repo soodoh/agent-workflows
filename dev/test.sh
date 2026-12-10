@@ -2,8 +2,9 @@
 # Regression tests for the guard scripts, run offline against dev/stub-gh.
 #
 # Each case is a function named t_<name>. It runs in a subshell with a fresh
-# temp dir ($CASE_DIR) and gh log. A passing case prints `ok <name>`; a failing
-# one prints `FAIL <name>`, then its failures and the script's stderr. The
+# temp dir ($CASE_DIR) and gh log. A passing case prints `ok` and its name; a
+# failing one prints `FAIL` and its name, then its failures and the script's
+# stderr. The
 # suite exits non-zero if any case fails. Pass case names to run only those.
 #
 # To add a case: put the fixtures for the gh calls it makes in a directory per
@@ -243,6 +244,38 @@ t_stub_checks_fixtures_after_the_match() {
     fail "missing directory after the match not logged"
 }
 
+# `exit:` must be 0-255 (so `exit 256` can't turn into a silent 0), and
+# leading zeros are stripped (so `exit: 00` returns the body like `exit: 0`).
+t_stub_checks_exit_values() {
+  mkdir -p "$CASE_DIR/zero" "$CASE_DIR/one" "$CASE_DIR/big"
+  printf 'match: pr view 1\nexit: 00\n---\nbody\n' >"$CASE_DIR/zero/a.fixture"
+  printf 'match: pr view 1\nexit: 01\n---\n' >"$CASE_DIR/one/a.fixture"
+  printf 'match: pr view 1\nexit: 256\n---\n' >"$CASE_DIR/big/a.fixture"
+  local log="$CASE_DIR/stub.log" out s1=0 s2=0 s3=0
+  out="$(stub_call "$CASE_DIR/zero" "$log" pr view 1 </dev/null)" || s1=$?
+  stub_call "$CASE_DIR/one" "$log" pr view 1 </dev/null 2>/dev/null || s2=$?
+  stub_call "$CASE_DIR/big" "$log" pr view 1 </dev/null 2>/dev/null || s3=$?
+  [[ "$s1 $s2 $s3" == "0 1 2" ]] || fail "exit statuses were $s1 $s2 $s3, expected 0 1 2"
+  [[ "$out" == body ]] || fail "exit: 00 printed: $out"
+  has_line "$log" 'STUB-ERROR */a.fixture has an exit: outside 0-255: 256' || fail "exit: 256 not logged"
+}
+
+# A repeated header line is an error, not a silent override.
+t_stub_reports_repeated_header_lines() {
+  mkdir -p "$CASE_DIR/match" "$CASE_DIR/exit" "$CASE_DIR/err"
+  printf 'match: pr view 1\nmatch: pr view 2\n---\n' >"$CASE_DIR/match/a.fixture"
+  printf 'match: pr view 1\nexit: 0\nexit: 1\n---\n' >"$CASE_DIR/exit/a.fixture"
+  printf 'match: pr view 1\nstderr: a\nstderr: b\n---\n' >"$CASE_DIR/err/a.fixture"
+  local log="$CASE_DIR/stub.log" s1=0 s2=0 s3=0
+  stub_call "$CASE_DIR/match" "$log" pr view 1 </dev/null 2>/dev/null || s1=$?
+  stub_call "$CASE_DIR/exit" "$log" pr view 1 </dev/null 2>/dev/null || s2=$?
+  stub_call "$CASE_DIR/err" "$log" pr view 1 </dev/null 2>/dev/null || s3=$?
+  [[ "$s1 $s2 $s3" == "2 2 2" ]] || fail "exit statuses were $s1 $s2 $s3, expected 2 2 2"
+  has_line "$log" 'STUB-ERROR */a.fixture has more than one match: line' || fail "repeated match: not logged"
+  has_line "$log" 'STUB-ERROR */a.fixture has more than one exit: line' || fail "repeated exit: not logged"
+  has_line "$log" 'STUB-ERROR */a.fixture has more than one stderr: line' || fail "repeated stderr: not logged"
+}
+
 t_has_line_checks_a_last_line_without_newline() {
   printf 'first\nlast' >"$CASE_DIR/file"
   has_line "$CASE_DIR/file" 'last' || fail "last line without a newline was skipped"
@@ -289,10 +322,33 @@ t_escalate_disables_auto_merge() {
   expect_status 0
   expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*'
   expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
+  expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
   expect_call 'pr merge 7 -R soodoh/example --disable-auto'
   expect_call 'issue edit 12 -R soodoh/example --add-label ready-for-human --remove-label ready-for-agent'
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh agent review needs a human decision on this PR: Looks good'
-  expect_no_stderr 'auto-merge was not enabled on #7*'
+  expect_no_stderr '*auto-merge*'
+}
+
+t_escalate_skips_disable_auto_when_off() {
+  fixtures escalate-auto-merge-off review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
+  expect_no_call 'pr merge *'
+  expect_stderr 'auto-merge is not enabled on #7'
+  expect_call 'issue edit 12 -R soodoh/example --add-label ready-for-human --remove-label ready-for-agent'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
+}
+
+# When the auto-merge state can't be read, escalate still tries to turn it off.
+t_escalate_disables_auto_merge_when_state_unreadable() {
+  fixtures escalate-auto-merge-unreadable review-result
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=human
+  expect_status 0
+  expect_call 'pr view 7 -R soodoh/example --json autoMergeRequest --jq *'
+  expect_call 'pr merge 7 -R soodoh/example --disable-auto'
+  expect_no_stderr '*could not turn off auto-merge*'
+  expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
 }
 
 t_escalate_continues_when_disable_auto_fails() {
@@ -303,7 +359,9 @@ t_escalate_continues_when_disable_auto_fails() {
   expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
   expect_call 'issue edit 12 -R soodoh/example --add-label ready-for-human --remove-label ready-for-agent'
   expect_call 'pr comment 7 -R soodoh/example --body @soodoh *'
-  expect_stderr 'auto-merge was not enabled on #7, or could not be disabled'
+  expect_stderr '::warning::could not turn off auto-merge on #7: GraphQL: Resource not accessible by integration (disablePullRequestAutoMerge)'
+  has_line "$CASE_DIR/summary" '- Auto-merge may still be on for soodoh/example#7: turning it off failed (GraphQL: Resource not accessible by integration (disablePullRequestAutoMerge))' ||
+    fail "failed --disable-auto not reported in the step summary"
 }
 
 ## scripts/pr-closed.sh
