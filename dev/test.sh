@@ -1857,6 +1857,17 @@ t_tailscale_authkey_rejects_bad_tags_and_expiry() {
   [[ ! -s "$CASE_DIR/curl.log" ]] || fail "curl ran before the inputs were checked"
 }
 
+t_tailscale_authkey_rejects_a_credential_with_a_newline() {
+  local pair
+  stub_ts_curl
+  for pair in "TS_SECRET=tskey-client-A"$'\n'"B" "TS_CLIENT_ID=client"$'\n'"123"; do
+    run_authkey "$pair"
+    expect_status 1
+    expect_stderr "::error::a credential contains a newline*"
+  done
+  [[ ! -s "$CASE_DIR/curl.log" ]] || fail "curl ran with a credential that has a newline"
+}
+
 ## scripts/drop-root.sh
 
 # Off a GitHub-hosted runner it must stop before any sudo call: it would delete

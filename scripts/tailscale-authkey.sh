@@ -13,7 +13,7 @@
 # preauthorized, carries TAGS, and expires after EXPIRY_SECONDS. The OAuth
 # secret, the access token and the key are masked before anything else is
 # written. The key goes to GITHUB_OUTPUT only: not stdout, GITHUB_ENV or a
-# file. The access token is never written anywhere.
+# file. The access token is never in argv, stdout or an output.
 #
 # Outputs: authkey, to GITHUB_OUTPUT only; no key=value lines on stdout.
 # Exit codes: 0 on success; 1 when an input is bad or Tailscale refuses a
@@ -71,8 +71,8 @@ $lines
 EOF
 }
 
-# fail STEP CODE FILE: report the HTTP status and Tailscale's message.
-fail() {
+# die_http STEP CODE FILE: report the HTTP status and Tailscale's message.
+die_http() {
   local step="$1" code="$2" file="$3"
   die "$step failed with HTTP $code: $(jq -r '.message // .error_description // .error // empty' "$file" 2>/dev/null | tr -d '\r\n' | head -c 300)"
 }
@@ -80,10 +80,14 @@ fail() {
 resp="$(mktemp)"
 trap 'rm -f "$resp"' EXIT
 
+# Quote each value on its own line, so a bad value stops the script here (a
+# failure inside a substitution that is part of an argument would not).
+id_q="$(curl_cfg_quote "$TS_CLIENT_ID")"
+secret_q="$(curl_cfg_quote "$TS_SECRET")"
 code="$(call "$api/api/v2/oauth/token" "$resp" "data-urlencode = \"grant_type=client_credentials\"
-data-urlencode = \"client_id=$(curl_cfg_quote "$TS_CLIENT_ID")\"
-data-urlencode = \"client_secret=$(curl_cfg_quote "$TS_SECRET")\"")"
-[[ "$code" == 2* ]] || fail "Getting a Tailscale API token from the OAuth client (is the client ID and secret right?)" "$code" "$resp"
+data-urlencode = \"client_id=$id_q\"
+data-urlencode = \"client_secret=$secret_q\"")"
+[[ "$code" == 2* ]] || die_http "Getting a Tailscale API token from the OAuth client (are the client ID and secret right?)" "$code" "$resp"
 access_token="$(jq -r '.access_token // empty' "$resp")"
 [[ -n "$access_token" ]] || die "the Tailscale token response has no access_token"
 echo "::add-mask::$access_token"
@@ -93,10 +97,11 @@ request="$(jq -cn --argjson tags "$tags_json" --argjson exp "$expiry" '{
   expirySeconds: $exp,
   description: "agent-workflows runner (single use)"
 }')"
+request_q="$(curl_cfg_quote "$request")"
 code="$(call "$api/api/v2/tailnet/-/keys" "$resp" "header = \"Authorization: Bearer $access_token\"
 header = \"Content-Type: application/json\"
-data = \"$(curl_cfg_quote "$request")\"")"
-[[ "$code" == 2* ]] || fail "Creating the Tailscale auth key (does the OAuth client have the writable auth_keys scope and own $TAGS?)" "$code" "$resp"
+data = \"$request_q\"")"
+[[ "$code" == 2* ]] || die_http "Creating the Tailscale auth key (does the OAuth client have the writable auth_keys scope and own $TAGS?)" "$code" "$resp"
 authkey="$(jq -r '.key // empty' "$resp")"
 [[ -n "$authkey" ]] || die "the Tailscale key response has no key"
 echo "::add-mask::$authkey"
