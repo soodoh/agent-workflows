@@ -189,7 +189,7 @@ Sessions run with `--permission-mode bypassPermissions` on ephemeral GitHub runn
 
 ## Smoke test
 
-`gh workflow run agents.yml -R soodoh/<repo> -f task=smoke` checks, and reports in the step summary: the App token and bot identity, the tailnet join and an authenticated `GET /v1/models` on the proxy, that `~/.claude/skills/codebase-design` and `~/.claude/skills/wait-what` resolve (the shared skills `agent-setup` links), `claude -p` through the proxy, that a model outside the list is replaced, that `codebase-design` is visible to the model and that `/wait-what` (which has `disable-model-invocation: true`) loads when invoked as a slash command (both from an empty directory, so only user-level skills count), and one `/wait-what` run through `claude-code-action` that passes only when the skill's body (`ASD-STE100`) is in its execution file.
+`gh workflow run agents.yml -R soodoh/<repo> -f task=smoke` checks, and reports in the step summary: the App token and bot identity, the tailnet join and an authenticated `GET /v1/models` on the proxy, that `~/.claude/skills/codebase-design` and `~/.claude/skills/wait-what` resolve (the shared skills `agent-setup` links), `claude -p` through the proxy, that a model outside the list is replaced, that `codebase-design` is visible to the model and that `/wait-what` (which has `disable-model-invocation: true`) loads when invoked as a slash command (both from an empty directory, so only user-level skills count), and one `/wait-what` run through `claude-code-action` that passes only when the skill's body (`ASD-STE100`) is in that session's transcript (the session ID comes from the action's execution file, whose streamed messages don't include the expanded skill body).
 
 ## Agents on this repo
 
@@ -198,7 +198,7 @@ This repo runs the same agents on itself through `.github/workflows/agents.yml`,
 - `.github/CODEOWNERS` assigns everything to `@soodoh`, and the `Default` ruleset requires a code-owner approval and the `lint` check, so the Agent App can't merge. The owner merges with an approval or as an admin bypass.
 - Closing an agent PR unmerged closes its issue as not planned (`pr-closed`); merging closes it as completed. Either way `pr-closed` clears the PR's escalation labels (`ready-for-human`, `agent-waiting`, `agent-working`).
 - `AGENTS.md` and `docs/agents/` give the agents the repo's rules. The skills (`/triage`, `/implement`, `/code-review` and the rest) come from `.agents/skills` like everywhere else; `.claude/skills` is a symlink to it as well, so local sessions get them too. `AGENT_SETUP_COMMAND` is `none`; agents verify with `dev/lint.sh`.
-- `skills-sync.yml` (this repo only) updates the skills weekly and opens a PR on `agent/skills-sync` with the Agent App token (contents and pull requests write), so CI runs on it. It never merges or pushes to `main`. The `skills drift` CI job fails when `.agents/skills` doesn't match `skills-lock.json`.
+- `skills-sync.yml` (this repo only) updates the skills weekly and opens or updates one PR on `agent/skills-sync` with the Agent App token (contents and pull requests write), so CI runs on it. It never merges or pushes to `main`, and it doesn't reopen an update the owner closed unmerged; the next upstream change opens a new PR. The `skills drift` CI job fails when `.agents/skills` doesn't match `skills-lock.json`.
 - Keep `agents.yml` in step with `templates/agents.yml` when the template changes.
 
 ## Renovate

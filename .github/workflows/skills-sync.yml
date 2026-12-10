@@ -30,6 +30,14 @@ jobs:
       DISABLE_TELEMETRY: "1"
       DO_NOT_TRACK: "1"
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Update the skills
+        run: npx -y "skills@${SKILLS_VERSION}" update -p -y
+
       - name: Mint the Agent App token
         id: token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -38,14 +46,6 @@ jobs:
           private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: main
-          persist-credentials: false
-
-      - name: Update the skills
-        run: npx -y "skills@${SKILLS_VERSION}" update -p -y
 
       - name: Open or update the PR
         env:
@@ -72,13 +72,22 @@ jobs:
           # open PR isn't re-reviewed every week for nothing.
           if git fetch -q origin "$BRANCH" 2>/dev/null && git diff --quiet FETCH_HEAD HEAD -- "${paths[@]}"; then
             echo "$BRANCH already has this update." >>"$GITHUB_STEP_SUMMARY"
+            head="$(git rev-parse FETCH_HEAD)"
           else
             git push -f origin "HEAD:refs/heads/$BRANCH"
+            head="$(git rev-parse HEAD)"
           fi
 
           pr="$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
           if [[ -n "$pr" ]]; then
             echo "Updated PR #$pr." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Don't reopen an update the owner closed; a new upstream change opens a new PR.
+          closed="$(gh pr list --head "$BRANCH" --base main --state closed --json number,headRefOid |
+            jq -r --arg h "$head" '[.[] | select(.headRefOid == $h)][0].number // empty')"
+          if [[ -n "$closed" ]]; then
+            echo "PR #$closed with this update was closed without merging; not reopening it." >>"$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           gh pr create --base main --head "$BRANCH" \

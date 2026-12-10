@@ -118,11 +118,20 @@ jobs:
           MANUAL_SKILL: ${{ inputs.manual-skill }}
           MARKER: ${{ inputs.manual-skill-marker }}
         run: |
+          # The execution file holds the streamed messages, which don't include
+          # the expanded skill body; the session transcript does (as in smoke.sh).
           result=""
           loaded=false
           if [[ -n "$EXECUTION_FILE" && -f "$EXECUTION_FILE" ]]; then
             result="$(jq -r '[.[] | select(.type == "result")] | last | .result // ""' "$EXECUTION_FILE" | head -c 200)"
-            grep -qF "$MARKER" "$EXECUTION_FILE" && loaded=true
+            session="$(jq -r '[.[] | select(.type == "system" and .subtype == "init")] | first | .session_id // ""' "$EXECUTION_FILE")"
+            transcript=""
+            [[ -z "$session" ]] || transcript="$(find "$HOME/.claude/projects" -name "$session.jsonl" 2>/dev/null | head -n 1)"
+            if [[ -n "$transcript" ]] &&
+              grep -qF "<command-name>/$MANUAL_SKILL</command-name>" "$transcript" &&
+              grep -qF "$MARKER" "$transcript"; then
+              loaded=true
+            fi
           fi
           if [[ "$OUTCOME" == "success" && -n "$result" && "$loaded" == true ]]; then
             echo "- PASS: claude-code-action loaded /$MANUAL_SKILL and replied through the proxy" >>"$GITHUB_STEP_SUMMARY"
