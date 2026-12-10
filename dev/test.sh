@@ -383,12 +383,13 @@ t_review_changes_below_max_rounds_dispatches_fix() {
   expect_no_call 'pr comment *'
 }
 
-# Two failures from the review App (one more from another app) reach MAX_ROUNDS,
-# so the PR goes to the owner instead of another fix.
+# Two failures from the review App (a `success` run and another app's failure
+# don't count) reach MAX_ROUNDS, so the PR goes to the owner instead of another fix.
 t_review_changes_at_max_rounds_escalates() {
   fixtures review-rounds-at-max review-result
-  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes AGENT_DISPATCH_WORKFLOW=agents.yml
+  run scripts/review-result.sh "${review_env[@]}" VERDICT=changes MAX_ROUNDS=2 AGENT_DISPATCH_WORKFLOW=agents.yml
   expect_status 0
+  expect_call 'api -X POST repos/soodoh/example/check-runs * <<< *"conclusion": "failure"*"title": "Changes requested by agent review"*'
   has_line "$CASE_DIR/summary" 'agent-review on abc123: failure (changes). Earlier failed rounds: 2.' ||
     fail "earlier rounds not reported in the step summary"
   expect_call 'pr edit 7 -R soodoh/example --add-label ready-for-human'
