@@ -9,8 +9,12 @@
 #   SUMMARY              one or two sentences for the check run
 #   BODY_FILE            markdown findings to post as the PR comment (optional)
 #   MAX_ROUNDS           change-request rounds before escalating (default 2)
-#   PROTECTED_PATHS      space-separated path prefixes that always need the owner
+#   PROTECTED_PATHS      whitespace-separated path prefixes that always need the owner
 #                        (default ".github/"; empty turns the check off)
+#   RENOVATE_USES_EXEMPT true | false (default false; review.yml always sets it from
+#                        its input, which defaults to true). When true, a passing
+#                        Renovate PR whose only changes under PROTECTED_PATHS are
+#                        `uses:` ref bumps skips the protected-paths override
 #   GH_TOKEN             Agent App token: pull_requests, issues, checks and actions write
 set -euo pipefail
 # shellcheck source=lib/common.sh
@@ -20,23 +24,66 @@ require_env REPO PR HEAD_SHA KIND VERDICT
 MAX_ROUNDS="${MAX_ROUNDS:-2}"
 SUMMARY="${SUMMARY:-}"
 PROTECTED_PATHS="${PROTECTED_PATHS-.github/}"
+# Split on any whitespace (spaces, tabs, newlines), e.g. a YAML `|` block.
+set -f
+# shellcheck disable=SC2206
+prefixes=($PROTECTED_PATHS)
+set +f
+
+# True when every changed file under a protected prefix is a modified file that
+# only bumps `uses:` refs, as in a Renovate action bump. In each such file every
+# removed `uses:` line pairs, in order within the same run of consecutive changed
+# lines (context lines and `@@` headers end a run), with an added `uses:` line for
+# the same `owner/repo[/path]` (same indentation and key or list-item form); only
+# the `@ref` and a trailing `# ...` comment may differ. Any other changed line, an
+# added, removed or moved step, or a swapped action is not a bump. The diff decides, not
+# the model. Fails closed: a protected file with no patch (binary, too large, pure
+# rename), a rename, a `uses:` value with no `@ref`, or any error reading the
+# files returns false.
+renovate_uses_only() {
+  local pages
+  pages="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[]' | jq -s '.')" || return 1
+  # The prefixes come from the same array the bash loop uses, so both sides
+  # agree on the tokens whatever whitespace separates them.
+  jq -e '
+    $ARGS.positional as $p
+    | "^(?<sign>[+-])(?<head>\\s*(?:-\\s+)?uses:\\s+[^\\s#@]+)@[^\\s#]+(?:\\s+#.*)?$" as $uses
+    | def runs:
+        reduce (.patch | split("\n"))[] as $l ({runs: [], open: false};
+          if ($l | test("^[+-]")) then
+            (if .open then .runs[-1] += [$l] else .runs += [[$l]] | .open = true end)
+          else .open = false end)
+        | .runs;
+      def bump:
+        all(runs[]; all(.[]; test($uses))
+          and (map(capture($uses)) as $c
+               | ($c | map(select(.sign == "-") | .head)) == ($c | map(select(.sign == "+") | .head))));
+      [.[] | select(.filename as $f | any($p[]; . as $x | $f | startswith($x)))] as $protected
+    | ($protected | length) > 0
+      and all($protected[]; .status == "modified" and ((.patch // "") | length) > 0 and bump)
+  ' --args "${prefixes[@]}" <<<"$pages" >/dev/null
+}
 
 # A passing review can't merge changes to protected paths: the ruleset's
 # code-owner rule doesn't reliably hold them with 0 required approvals, so the
-# check fails and the owner merges after reading the change.
+# check fails and the owner merges after reading the change. The one exception
+# is a Renovate PR that only bumps `uses:` refs (see renovate_uses_only).
 if [[ "$VERDICT" == "pass" && -n "$PROTECTED_PATHS" ]]; then
   files="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename')"
-  for prefix in $PROTECTED_PATHS; do
-    hit=""
+  hit="" hit_prefix=""
+  for prefix in "${prefixes[@]}"; do
     while IFS= read -r file; do
-      if [[ "$file" == "$prefix"* ]]; then hit="$file" && break; fi
+      if [[ "$file" == "$prefix"* ]]; then hit="$file" hit_prefix="$prefix" && break 2; fi
     done <<<"$files"
-    if [[ -n "$hit" ]]; then
-      VERDICT=human
-      SUMMARY="Changes $prefix (e.g. $hit), which needs the owner. Review: ${SUMMARY:-passed}"
-      break
-    fi
   done
+  if [[ -n "$hit" ]]; then
+    if [[ "$KIND" == "renovate" && "${RENOVATE_USES_EXEMPT:-false}" == "true" ]] && renovate_uses_only; then
+      SUMMARY="Renovate changes only \`uses:\` refs under ${prefixes[*]}. Review: ${SUMMARY:-passed}"
+    else
+      VERDICT=human
+      SUMMARY="Changes $hit_prefix (e.g. $hit), which needs the owner. Review: ${SUMMARY:-passed}"
+    fi
+  fi
 fi
 
 case "$VERDICT" in

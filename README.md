@@ -52,7 +52,7 @@ Reusable workflows call the composite actions as `soodoh/agent-workflows/.github
 2. Run the bootstrap script (below).
 3. Add the secrets to the `agents` environment.
 4. Copy [`templates/agents.yml`](templates/agents.yml) to `.github/workflows/agents.yml`. Check the CI workflow name under `on.workflow_run.workflows`.
-5. Add `.github/CODEOWNERS` with `.github/ @soodoh`, so changes to workflows need the owner's review. The review workflow's publish job also refuses to pass PRs that touch `.github/` (see "Merge gate").
+5. Add `.github/CODEOWNERS` with `.github/ @soodoh`, so changes to workflows need the owner's review. The review workflow's publish job also refuses to pass PRs that touch `.github/`, except Renovate PRs that only bump `uses:` refs (see "Merge gate").
 6. Run the bootstrap again with `--ruleset` once the App ID is known, so `agent-review` becomes a required check.
 7. Run `gh workflow run agents.yml -f task=smoke` and read the step summary.
 
@@ -116,7 +116,7 @@ Each review lists every finding that would make the verdict `changes`, across th
 
 The owner's own PRs get a passing `agent-review` check without a model review (the `owner-pass` job), so they merge on CI alone. External PRs get no check; the owner reviews and merges them.
 
-A PR that changes `.github/` never passes on its own: the publish job turns a passing verdict into `failure` with `ready-for-human`, and the owner merges it after reading the change (the admin role bypasses the ruleset). This backs up the ruleset's code-owner rule, which doesn't reliably hold such PRs: with 0 required approvals and "require review from code owners", a probe PR authored by the sole code owner showed `CLEAN` (mergeable without review), while 1 required approval showed `BLOCKED`. Whether the rule holds a PR from a non-owner author such as the App is untested. Change the paths with the review workflow's `protected-paths` input.
+A PR that changes `.github/` doesn't pass on its own, except the Renovate case below: the publish job turns a passing verdict into `failure` with `ready-for-human`, and the owner merges it after reading the change (the admin role bypasses the ruleset). This backs up the ruleset's code-owner rule, which doesn't reliably hold such PRs: with 0 required approvals and "require review from code owners", a probe PR authored by the sole code owner showed `CLEAN` (mergeable without review), while 1 required approval showed `BLOCKED`. Whether the rule holds a PR from a non-owner author such as the App is untested. Change the paths with the review workflow's `protected-paths` input. One exemption: a passing Renovate PR that only bumps `uses:` refs under the protected paths skips the override, and the check-run summary says so. In each protected file, every removed `uses:` line must pair with one added `uses:` line for the same `owner/repo[/path]`, in the same place (the lines pair up in order within a run of consecutive changed lines; context lines and `@@` headers end a run) and with the same indentation and form (key alone or list item), and only the `@ref` and a trailing `# …` comment may differ. The publish job reads the diff from `pulls/<n>/files`, so the diff decides, not the model. It fails closed: any other changed line, an added, removed or moved step, a swapped action, a `uses:` value with no `@ref`, a protected file with no `patch` (binary, too large, a pure rename), a renamed file, or an error reading the files keeps the `ready-for-human` override. Agent PRs never get the exemption. Set the review workflow's `renovate-uses-exemption: false` to turn it off (it defaults on, so consumers need no change; this repo turns it off).
 
 For agent PRs, a `failure` dispatches `fix` unless the PR already has 2 earlier `agent-review` failures from the App (counted across the PR's commits), in which case the PR and the issues it closes get `ready-for-human` and auto-merge is turned off. Renovate PRs are reviewed the same way: non-major updates with no breaking-change notes pass; majors and anything doubtful fail with `ready-for-human`. Renovate PRs never get `fix`.
 
@@ -163,7 +163,7 @@ Sessions run with `--permission-mode bypassPermissions` on ephemeral GitHub runn
 
 ## Agents on this repo
 
-This repo runs the same agents on itself through `.github/workflows/agents.yml`, a copy of the template whose implement job passes `auto-merge: false`. Retro issues filed here from the consumer repos get triaged, implemented and reviewed like anywhere else, but the owner merges or closes every PR:
+This repo runs the same agents on itself through `.github/workflows/agents.yml`, a copy of the template whose implement job passes `auto-merge: false` and whose review job passes `renovate-uses-exemption: false`. Retro issues filed here from the consumer repos get triaged, implemented and reviewed like anywhere else, but the owner merges or closes every PR:
 
 - `.github/CODEOWNERS` assigns everything to `@soodoh`, and the `Default` ruleset requires a code-owner approval and the `lint` check, so the Agent App can't merge. The owner merges with an approval or as an admin bypass.
 - Closing an agent PR unmerged closes its issue as not planned (`pr-closed`); merging closes it as completed. Either way `pr-closed` clears the PR's escalation labels (`ready-for-human`, `agent-waiting`, `agent-working`).
