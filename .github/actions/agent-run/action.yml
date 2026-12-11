@@ -1,0 +1,105 @@
+name: Agent run
+description: >-
+  Run one unattended agent session through the active Harness adapter resolved
+  by agent-setup, normalize outputs (including structured-output), and print
+  the session summary to the log and step summary.
+
+inputs:
+  harness:
+    description: Active harness name (from agent-setup outputs.harness).
+    required: true
+  provider:
+    description: Active provider name (from agent-setup outputs.provider).
+    default: ""
+  model:
+    description: Resolved model ID or slug (from agent-setup outputs.model).
+    required: true
+  effort:
+    description: Resolved reasoning effort (from agent-setup outputs.effort).
+    default: high
+  github-token:
+    description: Scoped Agent App installation token for gh and git.
+    required: true
+  proxy-api-key:
+    description: Gateway API key (secrets.AGENT_PROXY_API_KEY).
+    required: true
+  prompt:
+    description: Task prompt to send to the harness.
+    required: true
+  system-prompt-file:
+    description: Path to the combined system prompt file (from agent-setup).
+    default: ""
+  untrusted-checkout:
+    description: Isolate harness from untrusted project configs/hooks/MCPs (used by review).
+    default: "false"
+  disallow-writes:
+    description: Disallow file editing/writing tools in this stage.
+    default: "false"
+  disallowed-commands:
+    description: Newline-separated command prefixes disallowed in this stage (e.g. git push, git commit).
+    default: ""
+  add-dirs:
+    description: Newline-separated extra workspace directories readable by the session.
+    default: ""
+  json-schema:
+    description: Optional JSON schema string to enforce structured output.
+    default: ""
+  max-turns:
+    description: Optional turn cap (supported by claude).
+    default: ""
+  print-timeout:
+    description: Optional CLI timeout string (e.g. 50m; supported by agy).
+    default: ""
+
+outputs:
+  structured-output:
+    description: Compact JSON matching json-schema, or empty.
+    value: ${{ steps.run.outputs.structured-output }}
+  summary-file:
+    description: Path to the normalized session result JSON.
+    value: ${{ steps.run.outputs.summary-file }}
+  execution-file:
+    description: Path to the raw harness execution stream file.
+    value: ${{ steps.run.outputs.execution-file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run harness session
+      id: run
+      shell: bash
+      env:
+        HARNESS: ${{ inputs.harness }}
+        AGENT_PROVIDER: ${{ inputs.provider }}
+        AGENT_MODEL: ${{ inputs.model }}
+        AGENT_EFFORT: ${{ inputs.effort }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        AGENT_PROXY_API_KEY: ${{ inputs.proxy-api-key }}
+        PROMPT_TEXT: ${{ inputs.prompt }}
+        AGENT_SYSTEM_PROMPT_FILE: ${{ inputs.system-prompt-file }}
+        UNTRUSTED_CHECKOUT: ${{ inputs.untrusted-checkout }}
+        DISALLOW_WRITES: ${{ inputs.disallow-writes }}
+        DISALLOWED_COMMANDS: ${{ inputs.disallowed-commands }}
+        ADD_DIRS: ${{ inputs.add-dirs }}
+        JSON_SCHEMA: ${{ inputs.json-schema }}
+        MAX_TURNS: ${{ inputs.max-turns }}
+        PRINT_TIMEOUT: ${{ inputs.print-timeout }}
+      run: |
+        echo "::add-mask::$AGENT_PROXY_API_KEY"
+        root="${AGENT_WORKFLOWS_DIR:-$(cd "$GITHUB_ACTION_PATH/../../.." && pwd)}"
+        adapter="$root/scripts/harnesses/${HARNESS}.sh"
+        [[ -x "$adapter" ]] || { echo "::error::Unknown harness '$HARNESS': missing $adapter"; exit 1; }
+        run_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/agent-run.XXXXXX")"
+        prompt_file="$run_dir/prompt.md"
+        printf '%s\n' "$PROMPT_TEXT" >"$prompt_file"
+        AGENT_OUTPUT_DIR="$run_dir" PROMPT_FILE="$prompt_file" "$adapter" run
+
+    - name: Summarize the session
+      if: always() && steps.run.outputs.summary-file != ''
+      shell: bash
+      env:
+        SUMMARY_FILE: ${{ steps.run.outputs.summary-file }}
+      run: |
+        root="${AGENT_WORKFLOWS_DIR:-$(cd "$GITHUB_ACTION_PATH/../../.." && pwd)}"
+        "$root/scripts/session-summary.sh"

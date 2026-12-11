@@ -2935,7 +2935,7 @@ t_gate_pr_fix_allows_held_pr_for_owner() {
   gate_case gate-pr-fix-held owner
   expect_status 0
   expect_output 'ok=true'
-  expect_output 'model=*'
+  expect_output 'tier=*'
   gate_case gate-pr-fix-waiting owner
   expect_status 0
   expect_output 'ok=true'
@@ -3463,6 +3463,279 @@ t_marker_hook_fails_open_without_origin_main() {
   run_hook scripts/block-conflict-marker-push.sh "$CASE_DIR/repo" "git push"
   expect_status 0
   expect_stderr 'block-conflict-marker-push: could not find the merge base of origin/main and HEAD; letting the push through unchecked.'
+}
+
+## Multi-harness support (resolve-route.sh, agy hooks, normalized session-summary, tier:strong)
+
+# run_agy_hook SCRIPT DIR COMMAND [NAME=VALUE...]: run a PreToolUse hook using
+# agy's camelCase stdin payload (including cwd) from outside the repo dir so
+# the test proves the hook changes into .cwd.
+run_agy_hook() {
+  local script="$1" dir="$2" cmd="$3"
+  shift 3
+  jq -n --arg c "$cmd" --arg cwd "$dir" \
+    '{hookEventName: "PreToolUse", cwd: $cwd, toolCall: {id: "t1", name: "run_command", args: {CommandLine: $c}}}' >"$CASE_DIR/hook.json"
+  (cd "$CASE_DIR" && env -i PATH="$CASE_DIR/bin:$PATH" HOME="$CASE_DIR" GIT_CONFIG_NOSYSTEM=1 \
+    STUB_GH_FIXTURES="${STUB_GH_FIXTURES:-}" STUB_GH_LOG="$CASE_DIR/gh.log" "$@" \
+    "${timeout[@]}" "$ROOT/$script" ${script_args[@]+"${script_args[@]}"} \
+    <"$CASE_DIR/hook.json" >"$CASE_DIR/stdout" 2>"$CASE_DIR/stderr")
+  status=$?
+}
+
+t_agy_push_hooks_speak_camel_case_and_respect_cwd() {
+  hook_repo
+  conflicted "$CASE_DIR/repo/README.md"
+  git -C "$CASE_DIR/repo" -c user.name=t -c user.email=t@t commit -qam resolved
+  fixtures
+  run_agy_hook scripts/block-conflict-marker-push.sh "$CASE_DIR/repo" "git push"
+  expect_status 0
+  [[ "$(jq -r '.decision' "$CASE_DIR/stdout")" == "deny" ]] || fail "expected deny decision: $(cat "$CASE_DIR/stdout")"
+  [[ "$(jq -r '.reason' "$CASE_DIR/stdout")" == *"README.md:2"* ]] || fail "expected README.md:2 in reason"
+
+  run_agy_hook scripts/block-conflict-marker-push.sh "$CASE_DIR/repo" "git status"
+  expect_status 0
+  [[ "$(jq -r '.decision' "$CASE_DIR/stdout")" == "allow" ]] || fail "expected allow decision: $(cat "$CASE_DIR/stdout")"
+
+  script_args=(7)
+  fixtures pr-state-merged
+  run_agy_hook scripts/block-closed-pr-push.sh "$CASE_DIR/repo" "git push"
+  script_args=()
+  expect_status 0
+  [[ "$(jq -r '.decision' "$CASE_DIR/stdout")" == "deny" ]] || fail "expected deny on merged PR: $(cat "$CASE_DIR/stdout")"
+  [[ "$(jq -r '.reason' "$CASE_DIR/stdout")" == *"PR #7 is MERGED"* ]] || fail "expected MERGED in reason"
+}
+
+t_agy_policy_hook_enforces_read_only_and_disallowed_commands() {
+  cat >"$CASE_DIR/policy.json" <<'JSON'
+{"disallow_writes": true, "disallowed_command_prefixes": ["git push", "git commit", "bun"]}
+JSON
+  script_args=("$CASE_DIR/policy.json")
+
+  jq -n '{hookEventName: "PreToolUse", toolCall: {name: "write_file", args: {Path: "a.txt"}}}' >"$CASE_DIR/hook.json"
+  run_with_stdin() {
+    env -i PATH="$CASE_DIR/bin:$PATH" HOME="$CASE_DIR" "${timeout[@]}" "$ROOT/scripts/agy-policy-hook.sh" "$CASE_DIR/policy.json" \
+      <"$CASE_DIR/hook.json" >"$CASE_DIR/stdout" 2>"$CASE_DIR/stderr"
+    status=$?
+  }
+  run_with_stdin
+  expect_status 0
+  [[ "$(jq -r '.decision' "$CASE_DIR/stdout")" == "deny" ]] || fail "write_file should be denied"
+
+  jq -n '{hookEventName: "PreToolUse", toolCall: {name: "run_command", args: {CommandLine: "git status && git push origin HEAD"}}}' >"$CASE_DIR/hook.json"
+  run_with_stdin
+  expect_status 0
+  [[ "$(jq -r '.decision' "$CASE_DIR/stdout")" == "deny" ]] || fail "chained git push should be denied"
+
+  jq -n '{hookEventName: "PreToolUse", toolCall: {name: "run_command", args: {CommandLine: "git diff origin/main..HEAD"}}}' >"$CASE_DIR/hook.json"
+  run_with_stdin
+  expect_status 0
+  [[ "$(jq -r '.decision' "$CASE_DIR/stdout")" == "allow" ]] || fail "git diff should be allowed"
+  script_args=()
+}
+
+t_session_summary_supports_normalized_summary_file() {
+  cat >"$CASE_DIR/summary.json" <<'JSON'
+{
+  "harness": "agy",
+  "provider": "antigravity",
+  "model": "gemini-4-neon-high",
+  "outcome": "success",
+  "turns": 3,
+  "cost_usd": null,
+  "usage": {"total_tokens": 12345},
+  "permission_denials": [{"tool_name": "run_command", "tool_input": {"CommandLine": "git push"}}],
+  "final_message": "Review complete."
+}
+JSON
+  run scripts/session-summary.sh "SUMMARY_FILE=$CASE_DIR/summary.json"
+  expect_status 0
+  expect_output 'Harness: agy, provider: antigravity, model: gemini-4-neon-high, Outcome: success, turns: 3, tokens: 12345'
+  expect_output '- run_command: git push'
+  expect_output 'Review complete.'
+}
+
+write_gateway_fixtures() {
+  cat >"$CASE_DIR/v1.json" <<'JSON'
+{"data": [{"id": "claude-opus-5-5"}, {"id": "claude-sonnet-5-5"}]}
+JSON
+  cat >"$CASE_DIR/v1beta.json" <<'JSON'
+{"models": [{"name": "models/gemini-4-neon"}, {"name": "models/gemini-4-carbon"}]}
+JSON
+}
+
+t_resolve_route_selects_evenly_across_all_eligible_models_for_tier() {
+  write_gateway_fixtures
+  # Both claude:anthropic and agy:antigravity are enabled and available, so both
+  # are eligible and selected evenly (seed 0 -> index 0, seed 1 -> index 1).
+  run scripts/resolve-route.sh STAGE=implement TIER=standard SELECTION_SEED=0 \
+    "MODELS_V1_FILE=$CASE_DIR/v1.json" "MODELS_V1BETA_FILE=$CASE_DIR/v1beta.json"
+  expect_status 0
+  expect_output 'route=claude:anthropic'
+  expect_output 'harness=claude'
+  expect_output 'model=claude-sonnet-5-5'
+  expect_output 'route_candidates_eligible=2'
+
+  run scripts/resolve-route.sh STAGE=implement TIER=standard SELECTION_SEED=1 \
+    "MODELS_V1_FILE=$CASE_DIR/v1.json" "MODELS_V1BETA_FILE=$CASE_DIR/v1beta.json"
+  expect_status 0
+  expect_output 'route=agy:antigravity'
+  expect_output 'harness=agy'
+  expect_output 'model=gemini-4-carbon-high'
+  expect_output 'route_candidates_eligible=2'
+
+  # Same even selection for strong tier.
+  run scripts/resolve-route.sh STAGE=review TIER=strong SELECTION_SEED=0 \
+    "MODELS_V1_FILE=$CASE_DIR/v1.json" "MODELS_V1BETA_FILE=$CASE_DIR/v1beta.json"
+  expect_status 0
+  expect_output 'model=claude-opus-5-5'
+
+  run scripts/resolve-route.sh STAGE=review TIER=strong SELECTION_SEED=1 \
+    "MODELS_V1_FILE=$CASE_DIR/v1.json" "MODELS_V1BETA_FILE=$CASE_DIR/v1beta.json"
+  expect_status 0
+  expect_output 'model=gemini-4-neon-high'
+}
+
+t_resolve_route_disqualifies_unavailable_gateway_protocol_and_uses_remaining() {
+  write_gateway_fixtures
+  # If /v1beta/models is unavailable (e.g. before home-lab opens /v1beta on 9443),
+  # agy:antigravity is disqualified and claude:anthropic is chosen regardless of seed.
+  run scripts/resolve-route.sh STAGE=implement TIER=standard SELECTION_SEED=1 \
+    "MODELS_V1_FILE=$CASE_DIR/v1.json" "MODELS_V1BETA_FILE=$CASE_DIR/missing-v1beta.json"
+  expect_status 0
+  expect_output 'route=claude:anthropic'
+  expect_output 'route_candidates_eligible=1'
+}
+
+t_resolve_route_excludes_anthropic_at_90_percent_and_uses_antigravity() {
+  write_gateway_fixtures
+  cat >"$CASE_DIR/usage.json" <<'JSON'
+{
+  "schema": 1,
+  "generatedAt": 1765430000000,
+  "providers": [
+    {
+      "id": "anthropic",
+      "auth": "ok",
+      "stale": false,
+      "accounts": [{"id": "a1", "windows": [{"id": "five_hour", "label": "5-hour", "usedPercent": 92, "scoped": false}]}]
+    },
+    {
+      "id": "antigravity",
+      "auth": "ok",
+      "stale": false,
+      "accounts": [{"id": "g1", "windows": [], "balance": {"kind": "left", "usd": 55, "limitUsd": 100, "spentUsd": 45}}]
+    }
+  ]
+}
+JSON
+  # Even with seed 0 (which would pick index 0 if both were eligible), only agy is eligible.
+  run scripts/resolve-route.sh STAGE=implement TIER=strong SELECTION_SEED=0 \
+    "USAGE_STATUS_FILE=$CASE_DIR/usage.json" NOW_EPOCH=1765430100 \
+    "MODELS_V1_FILE=$CASE_DIR/v1.json" "MODELS_V1BETA_FILE=$CASE_DIR/v1beta.json"
+  expect_status 0
+  expect_output 'route=agy:antigravity'
+  expect_output 'harness=agy'
+  expect_output 'provider=antigravity'
+  expect_output 'model=gemini-4-neon-high'
+  expect_output 'route_candidates_eligible=1'
+}
+
+t_resolve_route_disqualifies_antigravity_at_90_usd_and_fails_when_all_capped() {
+  write_gateway_fixtures
+  cat >"$CASE_DIR/usage.json" <<'JSON'
+{
+  "schema": 1,
+  "generatedAt": 1765430000000,
+  "providers": [
+    {
+      "id": "anthropic",
+      "auth": "ok",
+      "stale": false,
+      "accounts": [{"id": "a1", "windows": [{"id": "seven_day", "label": "Weekly", "usedPercent": 90, "scoped": false}]}]
+    },
+    {
+      "id": "antigravity",
+      "auth": "ok",
+      "stale": false,
+      "accounts": [{"id": "g1", "windows": [], "balance": {"kind": "left", "usd": 10, "limitUsd": 100, "spentUsd": 90}}]
+    }
+  ]
+}
+JSON
+  run scripts/resolve-route.sh STAGE=implement TIER=standard \
+    "USAGE_STATUS_FILE=$CASE_DIR/usage.json" NOW_EPOCH=1765430100 \
+    "MODELS_V1_FILE=$CASE_DIR/v1.json" "MODELS_V1BETA_FILE=$CASE_DIR/v1beta.json"
+  expect_status 1
+  # shellcheck disable=SC2016 # literal dollar signs in expected error message
+  expect_stderr '*Weekly at 90% >= 90%*spend $90 >= $90*'
+}
+
+t_resolve_route_fails_closed_on_stale_or_unreadable_usage_snapshot() {
+  write_gateway_fixtures
+  cat >"$CASE_DIR/usage.json" <<'JSON'
+{
+  "schema": 1,
+  "generatedAt": 1765400000000,
+  "providers": [
+    {"id": "anthropic", "auth": "ok", "stale": false, "accounts": [{"id": "a1", "windows": [{"id": "five_hour", "usedPercent": 10}]}]},
+    {"id": "antigravity", "auth": "ok", "stale": false, "accounts": [{"id": "g1", "windows": [], "balance": {"kind": "left", "usd": 90, "limitUsd": 100, "spentUsd": 10}}]}
+  ]
+}
+JSON
+  run scripts/resolve-route.sh STAGE=implement TIER=standard \
+    "USAGE_STATUS_FILE=$CASE_DIR/usage.json" NOW_EPOCH=1765430100 \
+    "MODELS_V1_FILE=$CASE_DIR/v1.json" "MODELS_V1BETA_FILE=$CASE_DIR/v1beta.json"
+  expect_status 1
+  expect_stderr '*usage snapshot is stale*'
+
+  run scripts/resolve-route.sh STAGE=implement TIER=standard \
+    "USAGE_STATUS_FILE=$CASE_DIR/missing.json" NOW_EPOCH=1765430100 \
+    "MODELS_V1_FILE=$CASE_DIR/v1.json" "MODELS_V1BETA_FILE=$CASE_DIR/v1beta.json"
+  expect_status 1
+  expect_stderr '*failing closed for budgeted provider anthropic*'
+}
+
+t_resolve_route_supports_harness_override_and_expired_windows() {
+  write_gateway_fixtures
+  # An expired window (resetAt <= now) counts as unused; multi-account passes if one account is healthy.
+  cat >"$CASE_DIR/usage.json" <<'JSON'
+{
+  "schema": 1,
+  "generatedAt": 1765430000000,
+  "providers": [
+    {
+      "id": "anthropic",
+      "auth": "ok",
+      "stale": false,
+      "accounts": [
+        {"id": "a1", "signIn": true, "windows": []},
+        {"id": "a2", "windows": [{"id": "five_hour", "usedPercent": 100, "resetAt": 1765429000000, "scoped": false}]}
+      ]
+    },
+    {
+      "id": "antigravity",
+      "auth": "ok",
+      "stale": false,
+      "accounts": [{"id": "g1", "windows": [], "balance": {"kind": "left", "usd": 80, "limitUsd": 100, "spentUsd": 20}}]
+    }
+  ]
+}
+JSON
+  run scripts/resolve-route.sh STAGE=smoke TIER=strong HARNESS_OVERRIDE=agy \
+    "USAGE_STATUS_FILE=$CASE_DIR/usage.json" NOW_EPOCH=1765430100 \
+    "MODELS_V1_FILE=$CASE_DIR/v1.json" "MODELS_V1BETA_FILE=$CASE_DIR/v1beta.json"
+  expect_status 0
+  expect_output 'route=agy:antigravity'
+  expect_output 'model=gemini-4-neon-high'
+  expect_output 'route_candidates_eligible=1'
+
+  run scripts/resolve-route.sh STAGE=smoke TIER=strong HARNESS_OVERRIDE=claude \
+    "USAGE_STATUS_FILE=$CASE_DIR/usage.json" NOW_EPOCH=1765430100 \
+    "MODELS_V1_FILE=$CASE_DIR/v1.json" "MODELS_V1BETA_FILE=$CASE_DIR/v1beta.json"
+  expect_status 0
+  expect_output 'route=claude:anthropic'
+  expect_output 'model=claude-opus-5-5'
+  expect_output 'route_candidates_eligible=1'
 }
 
 # Case names on the command line may carry the t_ prefix or not. Check them all

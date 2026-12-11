@@ -48,6 +48,7 @@ jobs:
     with:
       number: ${{ github.event.issue.number || github.event.inputs.number }}
       reason: ${{ github.event.inputs.reason }}
+      harness: ${{ github.event.inputs.harness }}
     secrets: inherit
 
   implement:
@@ -65,6 +66,7 @@ jobs:
       number: ${{ github.event.issue.number || github.event.inputs.number }}
       reason: ${{ github.event.inputs.reason }}
       auto-merge: ${{ inputs.auto-merge }}
+      harness: ${{ github.event.inputs.harness }}
     secrets: inherit
 
   to-tickets:
@@ -81,6 +83,7 @@ jobs:
     with:
       number: ${{ github.event.issue.number || github.event.inputs.number }}
       reason: ${{ github.event.inputs.reason }}
+      harness: ${{ github.event.inputs.harness }}
     secrets: inherit
 
   respond:
@@ -113,6 +116,7 @@ jobs:
     with:
       number: ${{ github.event.pull_request.number || github.event.inputs.number }}
       renovate-uses-exemption: ${{ inputs.renovate-uses-exemption }}
+      harness: ${{ github.event.inputs.harness }}
     secrets: inherit
 
   fix:
@@ -127,6 +131,7 @@ jobs:
       number: ${{ github.event.inputs.number }}
       reason: ${{ github.event.inputs.reason }}
       auto-merge: ${{ inputs.auto-merge }}
+      harness: ${{ github.event.inputs.harness }}
     secrets: inherit
 
   # A closed agent PR settles its issue, so the sweep doesn't start it again.
@@ -185,6 +190,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    with:
+      harness: ${{ github.event.inputs.harness }}
     secrets: inherit
 
   smoke:
@@ -193,4 +200,6 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    with:
+      harness: ${{ github.event.inputs.harness }}
     secrets: inherit

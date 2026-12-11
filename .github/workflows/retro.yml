@@ -26,6 +26,10 @@ on:
         description: Repo (owner/name) that receives problems with the automation itself.
         type: string
         default: soodoh/agent-workflows
+      harness:
+        description: Optional harness override (e.g. claude, agy). Empty uses repo config.
+        type: string
+        default: ""
     secrets:
       AGENT_APP_PRIVATE_KEY:
         required: false
@@ -124,6 +128,10 @@ jobs:
           tailscale-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           proxy-base-url: ${{ vars.AGENT_PROXY_BASE_URL }}
           proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
+          usage-status-url: ${{ vars.AGENT_USAGE_STATUS_URL }}
+          stage: retro
+          tier: strong
+          harness-override: ${{ inputs.harness }}
           setup-command: none
 
       - name: Collect the activity since the last retro
@@ -138,16 +146,21 @@ jobs:
 
       - name: Retro
         if: steps.due.outputs.run == 'true'
-        id: claude
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
+        id: session
+        uses: soodoh/agent-workflows/.github/actions/agent-run@main
         with:
-          github_token: ${{ steps.setup.outputs.token }}
-          bot_id: ${{ steps.setup.outputs.bot-id }}
-          bot_name: ${{ steps.setup.outputs.bot-name }}
-          allowed_bots: ${{ steps.setup.outputs.app-slug }}
-          classify_inline_comments: "false"
+          harness: ${{ steps.setup.outputs.harness }}
+          provider: ${{ steps.setup.outputs.provider }}
+          model: ${{ steps.setup.outputs.model }}
+          effort: ${{ steps.setup.outputs.effort }}
+          github-token: ${{ steps.setup.outputs.token }}
+          proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
+          system-prompt-file: ${{ steps.setup.outputs.prompt-file }}
+          add-dirs: ${{ runner.temp }}/retro
+          disallowed-commands: |
+            git push
+            git commit
+          print-timeout: 50m
           prompt: |
             /retro Review the agent runs in ${{ github.repository }} since ${{ steps.due.outputs.since }}.
 
@@ -162,19 +175,6 @@ jobs:
             - Before filing, search open issues labelled `retro` in that repo and comment on a matching one instead of filing a duplicate.
             - Each issue states the evidence (links), the proposed change, and why it helps future runs.
             Don't edit files, commit or push. If nothing is worth filing, say so in the step summary and stop.
-          claude_args: >-
-            --model claude-opus-5-5
-            --effort high
-            --permission-mode bypassPermissions
-            --append-system-prompt-file ${{ steps.setup.outputs.prompt-file }}
-            --add-dir ${{ runner.temp }}/retro
-            --disallowedTools "Bash(git push:*)" "Bash(git commit:*)"
-
-      - name: Summarize the session
-        if: always() && steps.claude.outputs.execution_file != ''
-        env:
-          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
-        run: '"$AGENT_WORKFLOWS_DIR/scripts/session-summary.sh"'
 
       # Last steps: the tokens are useless once the job ends.
       - name: Revoke the App token

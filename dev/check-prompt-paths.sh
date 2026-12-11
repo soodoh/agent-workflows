@@ -27,7 +27,7 @@ allowlist="${ALLOWLIST:-dev/consumer-paths.txt}"
 if [[ -n "${FILES:-}" ]]; then
   read -r -a files <<<"$FILES"
 else
-  files=(prompts/*.md .github/workflows/*.yml)
+  files=(prompts/*.md prompts/harnesses/*.md .github/workflows/*.yml)
 fi
 
 if [[ ! -r "$allowlist" ]]; then

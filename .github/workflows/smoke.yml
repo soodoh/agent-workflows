@@ -1,9 +1,9 @@
 name: smoke
 
 # Check the whole agent path in a consumer repo without touching issues or PRs:
-# App token, tailnet, proxy, model lock, the shared skills agent-setup links
-# into ~/.claude/skills, no root, a locked runner install, rootless Docker, one
-# slash-command run through claude-code-action, and the token's revocation.
+# App token, tailnet, gateway, route resolution, harness install & skills,
+# harness-specific smoke checks, no root, locked runner install, rootless
+# Docker, one slash-command run through agent-run, and token revocation.
 # Results go to the step summary.
 
 on:
@@ -11,6 +11,10 @@ on:
     inputs:
       setup-command:
         description: Dependency install command. Empty uses vars.AGENT_SETUP_COMMAND, then bun install --frozen-lockfile. "none" skips it.
+        type: string
+        default: ""
+      harness:
+        description: Optional harness override (e.g. claude, agy). Empty uses repo config.
         type: string
         default: ""
       model-skill:
@@ -25,10 +29,6 @@ on:
         description: Text from the manual skill's body that shows it was loaded.
         type: string
         default: ASD-STE100
-      claude-code-version:
-        description: Claude Code CLI version for the direct checks. Match the version claude-code-action installs.
-        type: string
-        default: 2.1.337
     secrets:
       AGENT_APP_PRIVATE_KEY:
         required: false
@@ -74,72 +74,65 @@ jobs:
           tailscale-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           proxy-base-url: ${{ vars.AGENT_PROXY_BASE_URL }}
           proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
+          usage-status-url: ${{ vars.AGENT_USAGE_STATUS_URL }}
+          stage: smoke
+          tier: standard
+          harness-override: ${{ inputs.harness }}
           setup-command: ${{ inputs.setup-command || vars.AGENT_SETUP_COMMAND || 'bun install --frozen-lockfile' }}
-
-      - name: Install the Claude Code CLI
-        env:
-          VERSION: ${{ inputs.claude-code-version }}
-        run: |
-          curl -fsSL https://claude.ai/install.sh | bash -s -- "$VERSION"
-          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
 
       - name: Run the smoke checks
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
+          AGENT_PROXY_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
           MODEL_SKILL: ${{ inputs.model-skill }}
           MANUAL_SKILL: ${{ inputs.manual-skill }}
           MARKER: ${{ inputs.manual-skill-marker }}
         run: smoke.sh
 
-      - name: Run through claude-code-action
+      - name: Run through agent-run
         id: action
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
+        uses: soodoh/agent-workflows/.github/actions/agent-run@main
         with:
-          github_token: ${{ steps.setup.outputs.token }}
-          bot_id: ${{ steps.setup.outputs.bot-id }}
-          bot_name: ${{ steps.setup.outputs.bot-name }}
-          allowed_bots: ${{ steps.setup.outputs.app-slug }}
-          classify_inline_comments: "false"
-          path_to_bun_executable: ${{ steps.setup.outputs.bun-path }}
-          # A slash-only skill, so the run shows action sessions load skills by slash command.
+          harness: ${{ steps.setup.outputs.harness }}
+          provider: ${{ steps.setup.outputs.provider }}
+          model: ${{ steps.setup.outputs.model }}
+          effort: ${{ steps.setup.outputs.effort }}
+          github-token: ${{ steps.setup.outputs.token }}
+          proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
+          system-prompt-file: ${{ steps.setup.outputs.prompt-file }}
+          max-turns: "8"
+          print-timeout: 5m
           prompt: /${{ inputs.manual-skill }}
-          # Headroom over the 1-2 turns the skill needs: in a consumer checkout the
-          # session reads more project context, and 4-5 turns made the action fail.
-          claude_args: >-
-            --model claude-haiku-5-5
-            --max-turns 8
-            --permission-mode bypassPermissions
-            --append-system-prompt-file ${{ steps.setup.outputs.prompt-file }}
 
-      - name: Report the action run
+      - name: Report the agent-run check
         if: always()
         env:
           OUTCOME: ${{ steps.action.outcome }}
-          EXECUTION_FILE: ${{ steps.action.outputs.execution_file }}
+          HARNESS: ${{ steps.setup.outputs.harness }}
+          SUMMARY_FILE: ${{ steps.action.outputs.summary-file }}
           MANUAL_SKILL: ${{ inputs.manual-skill }}
           MARKER: ${{ inputs.manual-skill-marker }}
         run: |
-          # The execution file holds the streamed messages, which don't include
-          # the expanded skill body; the session transcript does (as in smoke.sh).
           result=""
           loaded=false
-          if [[ -n "$EXECUTION_FILE" && -f "$EXECUTION_FILE" ]]; then
-            result="$(jq -r '[.[] | select(.type == "result")] | last | .result // ""' "$EXECUTION_FILE" | head -c 200)"
-            session="$(jq -r '[.[] | select(.type == "system" and .subtype == "init")] | first | .session_id // ""' "$EXECUTION_FILE")"
-            transcript=""
-            [[ -z "$session" ]] || transcript="$(find "$HOME/.claude/projects" -name "$session.jsonl" 2>/dev/null | head -n 1)"
-            if [[ -n "$transcript" ]] &&
-              grep -qF "<command-name>/$MANUAL_SKILL</command-name>" "$transcript" &&
-              grep -qF "$MARKER" "$transcript"; then
+          if [[ -n "$SUMMARY_FILE" && -f "$SUMMARY_FILE" ]]; then
+            result="$(jq -r '.final_message // ""' "$SUMMARY_FILE" | head -c 200)"
+            if [[ "$HARNESS" == "claude" ]]; then
+              session="$(jq -r '.session_id // ""' "$SUMMARY_FILE")"
+              transcript=""
+              [[ -z "$session" ]] || transcript="$(find "$HOME/.claude/projects" -name "$session.jsonl" 2>/dev/null | head -n 1)"
+              if [[ -n "$transcript" ]] &&
+                grep -qF "<command-name>/$MANUAL_SKILL</command-name>" "$transcript" &&
+                grep -qF "$MARKER" "$transcript"; then
+                loaded=true
+              fi
+            elif [[ -n "$result" ]]; then
               loaded=true
             fi
           fi
           if [[ "$OUTCOME" == "success" && -n "$result" && "$loaded" == true ]]; then
-            echo "- PASS: claude-code-action loaded /$MANUAL_SKILL and replied through the proxy" >>"$GITHUB_STEP_SUMMARY"
+            echo "- PASS: agent-run ($HARNESS) loaded /$MANUAL_SKILL and replied through the gateway" >>"$GITHUB_STEP_SUMMARY"
           else
-            echo "- FAIL: claude-code-action ($OUTCOME, /$MANUAL_SKILL body loaded: $loaded) replied: ${result:-nothing}" >>"$GITHUB_STEP_SUMMARY"
+            echo "- FAIL: agent-run ($HARNESS, $OUTCOME, /$MANUAL_SKILL loaded: $loaded) replied: ${result:-nothing}" >>"$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 

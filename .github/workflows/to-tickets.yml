@@ -20,6 +20,10 @@ on:
         description: Dependency install command. Empty uses vars.AGENT_SETUP_COMMAND, then bun install --frozen-lockfile. "none" skips it.
         type: string
         default: ""
+      harness:
+        description: Optional harness override (e.g. claude, agy). Empty uses repo config.
+        type: string
+        default: ""
     secrets:
       AGENT_APP_PRIVATE_KEY:
         required: false
@@ -42,7 +46,7 @@ jobs:
       pull-requests: read
     outputs:
       ok: ${{ steps.gate.outputs.ok }}
-      model: ${{ steps.gate.outputs.model }}
+      tier: ${{ steps.gate.outputs.tier }}
       number: ${{ steps.gate.outputs.number }}
     steps:
       - uses: soodoh/agent-workflows/.github/actions/tools@main
@@ -88,20 +92,29 @@ jobs:
           tailscale-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           proxy-base-url: ${{ vars.AGENT_PROXY_BASE_URL }}
           proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
+          usage-status-url: ${{ vars.AGENT_USAGE_STATUS_URL }}
+          stage: to-tickets
+          tier: ${{ needs.gate.outputs.tier }}
+          harness-override: ${{ inputs.harness }}
           # Exploring the codebase needs no dependencies.
           setup-command: none
 
       - name: Break the spec into tickets
-        id: claude
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
+        id: session
+        uses: soodoh/agent-workflows/.github/actions/agent-run@main
         with:
-          github_token: ${{ steps.setup.outputs.token }}
-          bot_id: ${{ steps.setup.outputs.bot-id }}
-          bot_name: ${{ steps.setup.outputs.bot-name }}
-          allowed_bots: ${{ steps.setup.outputs.app-slug }}
-          classify_inline_comments: "false"
+          harness: ${{ steps.setup.outputs.harness }}
+          provider: ${{ steps.setup.outputs.provider }}
+          model: ${{ steps.setup.outputs.model }}
+          effort: ${{ steps.setup.outputs.effort }}
+          github-token: ${{ steps.setup.outputs.token }}
+          proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
+          system-prompt-file: ${{ steps.setup.outputs.prompt-file }}
+          disallowed-commands: |
+            git push
+            git commit
+            gh issue close
+          print-timeout: 50m
           prompt: |
             /to-tickets #${{ needs.gate.outputs.number }}
 
@@ -115,21 +128,9 @@ jobs:
             When you publish:
             - Create the tickets in dependency order as sub-issues of #${{ needs.gate.outputs.number }}, following docs/agents/issue-tracker.md.
             - Add every native blocking edge before you label a ticket. Add `ready-for-agent` to each ticket last, after its edges exist, because the label starts the implementer. For each ticket that has blockers, read back `gh api repos/<owner>/<repo>/issues/<n> --jq .issue_dependencies_summary.blocked_by` before you label it, until it is at least the number of open blockers you added: the count can lag the edge by a few seconds, so re-read every few seconds for up to about a minute. If the count never reaches that number, leave that ticket unlabelled, list it in your comment on the spec, and note it in your run notes.
-            - Add `model:opus` to tickets whose work is complex.
+            - Add `tier:strong` to tickets whose work is complex.
             - Don't change the spec's labels, body or state.
             - Comment on the spec with the list of tickets you created.
-          claude_args: >-
-            --model ${{ needs.gate.outputs.model }}
-            --effort high
-            --permission-mode bypassPermissions
-            --append-system-prompt-file ${{ steps.setup.outputs.prompt-file }}
-            --disallowedTools "Bash(git push:*)" "Bash(git commit:*)" "Bash(gh issue close:*)"
-
-      - name: Summarize the session
-        if: always() && steps.claude.outputs.execution_file != ''
-        env:
-          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
-        run: '"$AGENT_WORKFLOWS_DIR/scripts/session-summary.sh"'
 
       # Last step: the token is useless once the job ends.
       - name: Revoke the App token
