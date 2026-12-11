@@ -88,7 +88,11 @@ gate_issue() {
       [[ "$blockers" == "0" ]] || refuse "#$number has $blockers open blocker(s)"
       prs="$(open_agent_prs "$repo" "$number" | tr '\n' ' ')"
       [[ -z "${prs// /}" ]] || refuse "#$number already has an open agent PR: $prs"
-      if has_label "$labels" "$LABEL_OPUS"; then out model "$MODEL_OPUS"; else out model "$MODEL_SONNET"; fi
+      if has_label "$labels" "$LABEL_TIER_STRONG" || has_label "$labels" "$LABEL_OPUS"; then
+        out tier "$TIER_STRONG"
+      else
+        out tier "$TIER_STANDARD"
+      fi
       out branch "agent/$number-$(slugify "$title")"
       ;;
     to-tickets)
@@ -99,10 +103,10 @@ gate_issue() {
       subs="$(jq -r '.sub_issues_summary.total // 0' <<<"$json")"
       [[ "$subs" == "0" ]] || refuse "#$number already has $subs sub-issue(s); its tickets are published"
       check_labeler "$repo" "$number" "$author"
-      out model "$MODEL_OPUS"
+      out tier "$TIER_STRONG"
       ;;
     triage)
-      out model "$MODEL_OPUS"
+      out tier "$TIER_STRONG"
       ;;
     *) die "unknown issue stage: $stage" ;;
   esac
@@ -154,7 +158,7 @@ gate_pr_review() {
 }
 
 gate_pr_fix() {
-  local repo="$1" number="$2" json author head model="$MODEL_SONNET" issue held
+  local repo="$1" number="$2" json author head tier="$TIER_STANDARD" issue held
   check_number "$number"
   maybe_check_actor
   json="$(pr_json "$repo" "$number")"
@@ -170,20 +174,22 @@ gate_pr_fix() {
   if [[ "${REASON:-}" != "owner" ]] && held="$(owner_hold "$(jq -r '.labels[].name' <<<"$json")")"; then
     refuse "PR #$number is labelled '$held', so only reason=owner may fix it (fix reason: ${REASON:-unset})"
   fi
-  if jq -e --arg l "$LABEL_OPUS" 'any(.labels[]; .name == $l)' <<<"$json" >/dev/null; then
-    model="$MODEL_OPUS"
+  if jq -e --arg l1 "$LABEL_TIER_STRONG" --arg l2 "$LABEL_OPUS" 'any(.labels[]; .name == $l1 or .name == $l2)' <<<"$json" >/dev/null; then
+    tier="$TIER_STRONG"
   else
+    local issue_labels
     while read -r issue; do
       [[ -n "$issue" ]] || continue
-      if grep -qxF "$LABEL_OPUS" <<<"$(gh issue view "$issue" -R "$repo" --json labels --jq '.labels[].name')"; then
-        model="$MODEL_OPUS"
+      issue_labels="$(gh issue view "$issue" -R "$repo" --json labels --jq '.labels[].name')"
+      if has_label "$issue_labels" "$LABEL_TIER_STRONG" || has_label "$issue_labels" "$LABEL_OPUS"; then
+        tier="$TIER_STRONG"
       fi
     done < <(closing_issues "$repo" "$number" || true)
   fi
   out head_ref "$head"
   out head_sha "$(jq -r '.headRefOid' <<<"$json")"
   out base_ref "$(jq -r '.baseRefName' <<<"$json")"
-  out model "$model"
+  out tier "$tier"
   out ok true
   out reason "PR #$number passed the fix guards"
 }

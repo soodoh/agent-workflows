@@ -15,7 +15,7 @@ Never wait, poll or sleep for a reply.
 
 ## Long commands
 
-The session ends as soon as you stop, so finish every step before your final message. Commands and sub-agents run in the foreground; a command with no `timeout` stops after 10 minutes, so give slow ones (full verify, e2e) a `timeout` of up to 1800000 ms.
+The session ends as soon as you stop, so finish every step before your final message. Run commands and sub-agents in the foreground and wait for slow checks (full verify, e2e) to finish before replying.
 
 ## Git and pull requests
 

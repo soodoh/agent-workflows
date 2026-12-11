@@ -1,13 +1,12 @@
 name: Agent setup
 description: >-
-  Prepare a runner for a Claude Code agent: mint a scoped Agent App token, join
-  the tailnet, check the LLM proxy, lock the models down with managed settings,
-  set the bot's git identity, check the repo out, install its dependencies, and
-  then take root (sudo and the rootful Docker daemon) away, so the session
-  can't read the runner's memory, lock the runner install so the session
-  can't change what the worker loads, and start rootless Docker for the session.
-  The proxy key is not exported; pass it to the Claude step as
-  ANTHROPIC_API_KEY. End the job with the revoke-token action.
+  Prepare a runner for an unattended agent session: mint a scoped Agent App
+  token, join the tailnet, resolve the active Route (Harness, Provider, Model,
+  Effort) against the Gateway and optional usage-status snapshot, install and
+  configure only the selected Harness, set the bot's git identity, check the
+  repo out, install its dependencies, drop root, lock the runner install, and
+  start rootless Docker. The proxy key is not exported; pass it to agent-run.
+  End the job with the revoke-token action.
 
 inputs:
   app-id:
@@ -53,11 +52,23 @@ inputs:
     description: Tags for the ephemeral node, comma-separated. On the OAuth path they become the tags of the minted auth key.
     default: tag:gha-agent
   proxy-base-url:
-    description: Base URL of the LLM proxy (vars.AGENT_PROXY_BASE_URL).
+    description: Base URL of the LLM gateway (vars.AGENT_PROXY_BASE_URL).
     required: true
   proxy-api-key:
-    description: Proxy API key (secrets.AGENT_PROXY_API_KEY). Used only for the connectivity check here.
+    description: Gateway API key (secrets.AGENT_PROXY_API_KEY). Used only for route resolution / connectivity checks here.
     required: true
+  usage-status-url:
+    description: Optional read-only provider usage status URL (vars.AGENT_USAGE_STATUS_URL).
+    default: ""
+  stage:
+    description: Workflow stage name (implement, fix, review, triage, to-tickets, retro, smoke).
+    default: ""
+  tier:
+    description: Model Tier requested by the stage (standard or strong).
+    default: standard
+  harness-override:
+    description: Optional per-run harness filter (e.g. smoke testing a specific harness).
+    default: ""
   checkout:
     description: Check the repository out with the App token.
     default: "true"
@@ -70,11 +81,9 @@ inputs:
   setup-command:
     description: Command that installs the repo's dependencies after Bun is set up from package.json. A failure is retried once after 30s, so the command must be safe to run twice. "none" skips Bun and the command.
     default: bun install --frozen-lockfile
-
   pr:
-    description: PR number. When set, the PR's state is read with the App token before checkout, and a PR that is not open skips the checkout, git identity, Bun setup and dependency install and sets the pr-open output to false. Empty skips the check.
+    description: PR number. When set, the PR's state is read with the App token before checkout, and a PR that is not open skips checkout, git identity, Bun setup, and dependency install and sets pr-open to false.
     default: ""
-
   block-stale-push:
     description: Add a PreToolUse hook that blocks git push while origin/main has commits HEAD lacks (scripts/block-stale-push.sh). Only implement sets it.
     default: "false"
@@ -90,7 +99,7 @@ outputs:
     description: The scoped installation token.
     value: ${{ steps.token.outputs.token }}
   app-slug:
-    description: The App's slug, e.g. soodoh-agent (for allowed_bots).
+    description: The App's slug, e.g. soodoh-agent.
     value: ${{ steps.token.outputs.app-slug }}
   bot-name:
     description: The App's bot login, e.g. soodoh-agent[bot].
@@ -98,9 +107,24 @@ outputs:
   bot-id:
     description: The bot user's numeric ID.
     value: ${{ steps.identity.outputs.bot-id }}
+  route:
+    description: Resolved route ID, e.g. claude:anthropic or agy:antigravity.
+    value: ${{ steps.route.outputs.route }}
+  harness:
+    description: Resolved harness name (claude, agy, ...).
+    value: ${{ steps.route.outputs.harness }}
+  provider:
+    description: Resolved provider name (anthropic, antigravity, ...).
+    value: ${{ steps.route.outputs.provider }}
+  model:
+    description: Resolved concrete model ID or slug.
+    value: ${{ steps.route.outputs.model }}
+  effort:
+    description: Resolved reasoning effort.
+    value: ${{ steps.route.outputs.effort }}
   prompt-file:
-    description: Absolute path of prompts/unattended.md, for --append-system-prompt-file.
-    value: ${{ steps.paths.outputs.prompt-file }}
+    description: Absolute path of the combined system prompt file.
+    value: ${{ steps.configure.outputs.prompt-file }}
   scripts-dir:
     description: Absolute path of the scripts directory (also put on PATH).
     value: ${{ steps.paths.outputs.scripts-dir }}
@@ -145,7 +169,6 @@ runs:
 
     # Minted in a run step, not with actions/create-github-app-token: that
     # action's post step runs after the session and gets the private key again.
-    # This step holds the key only while it runs; nothing later does.
     - name: Mint the Agent App token
       id: token
       shell: bash
@@ -178,7 +201,6 @@ runs:
           echo "bot-id=$id"
           echo "bot-email=$email"
         } >>"$GITHUB_OUTPUT"
-        # Author and committer are both the bot.
         {
           echo "GIT_AUTHOR_NAME=$name"
           echo "GIT_AUTHOR_EMAIL=$email"
@@ -188,132 +210,7 @@ runs:
         git config --global user.name "$name"
         git config --global user.email "$email"
 
-    - name: Join the tailnet (workload identity)
-      if: inputs.tailscale-audience != ''
-      uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
-      with:
-        oauth-client-id: ${{ inputs.tailscale-client-id }}
-        audience: ${{ inputs.tailscale-audience }}
-        tags: ${{ inputs.tailscale-tags }}
-
-    # The OAuth secret is used only here, in a run step, to mint a single-use
-    # ephemeral key. Passing it to tailscale/github-action as oauth-secret
-    # would give that action's post step (logout, after the session) the secret
-    # again. The post step holds only the key, which is already used up.
-    - name: Mint a single-use Tailscale auth key (OAuth client)
-      id: tailscale-key
-      if: inputs.tailscale-audience == ''
-      shell: bash
-      env:
-        TS_CLIENT_ID: ${{ inputs.tailscale-client-id }}
-        TS_SECRET: ${{ inputs.tailscale-oauth-secret }}
-        TAGS: ${{ inputs.tailscale-tags }}
-      run: '"$GITHUB_ACTION_PATH/../../../scripts/tailscale-authkey.sh"'
-
-    - name: Join the tailnet (OAuth client)
-      if: inputs.tailscale-audience == ''
-      uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
-      with:
-        authkey: ${{ steps.tailscale-key.outputs.authkey }}
-
-    - name: Check the LLM proxy
-      shell: bash
-      env:
-        PROXY_URL: ${{ inputs.proxy-base-url }}
-        PROXY_KEY: ${{ inputs.proxy-api-key }}
-      run: |
-        echo "::add-mask::$PROXY_KEY"
-        base="${PROXY_URL%/}"
-        body="$(mktemp)"
-        code=000
-        # New tailnet peers become reachable after a short delay, so retry for about a minute.
-        for attempt in $(seq 1 12); do
-          # The key goes through a curl config on stdin, so it is never in argv or the log.
-          code="$(curl -q -sS -o "$body" -w '%{http_code}' --max-time 10 -K - <<EOF || true
-        url = "$base/v1/models"
-        header = "Authorization: Bearer $PROXY_KEY"
-        header = "x-api-key: $PROXY_KEY"
-        header = "anthropic-version: 2023-06-01"
-        EOF
-          )"
-          [[ "$code" == "200" ]] && break
-          echo "Proxy check attempt $attempt: HTTP $code"
-          sleep 5
-        done
-        if [[ "$code" != "200" ]]; then
-          echo "::error title=LLM proxy unreachable::GET $base/v1/models returned HTTP $code. Check that the runner joined the tailnet as tag:gha-agent, that the ACL lets it reach the proxy, and that AGENT_PROXY_API_KEY is valid."
-          exit 1
-        fi
-        for model in claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5; do
-          if ! jq -e --arg m "$model" 'any(.data[]?; .id == $m)' "$body" >/dev/null; then
-            echo "::warning::The proxy does not list $model."
-          fi
-        done
-        rm -f "$body"
-        echo "LLM proxy reachable at $base"
-
-    - name: Write Claude Code managed settings
-      shell: bash
-      env:
-        BLOCK_STALE_PUSH: ${{ inputs.block-stale-push }}
-        BLOCK_CLOSED_PR_PUSH: ${{ inputs.block-closed-pr-push }}
-        BLOCK_CONFLICT_MARKER_PUSH: ${{ inputs.block-conflict-marker-push }}
-        PR: ${{ inputs.pr }}
-      run: |
-        # Only these models can be selected, by flag, setting, alias or subagent.
-        # A -p session ends when the model stops, and background commands and
-        # subagents die with it, so everything runs in the foreground (Monitor
-        # can't be made to). A Bash call with no timeout stops after 10 minutes, so a
-        # hung command costs at most that; slow checks such as e2e pass a timeout of
-        # up to 30 minutes.
-        sudo mkdir -p /etc/claude-code
-        sudo tee /etc/claude-code/managed-settings.json >/dev/null <<'EOF'
-        {
-          "availableModels": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
-          "availableModelsMatch": "exact",
-          "enforceAvailableModels": true,
-          "attribution": { "commit": "", "pr": "", "sessionUrl": false },
-          "permissions": { "deny": ["Workflow", "Monitor"] },
-          "env": {
-            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
-            "BASH_DEFAULT_TIMEOUT_MS": "600000",
-            "BASH_MAX_TIMEOUT_MS": "1800000",
-            "DISABLE_AUTOUPDATER": "1",
-            "DISABLE_TELEMETRY": "1",
-            "DISABLE_ERROR_REPORTING": "1"
-          }
-        }
-        EOF
-        # PreToolUse hooks on Bash that can refuse a `git push` (each exits 2 to
-        # block it). Each is appended, never overwriting another, so a session
-        # gets every hook it asks for; Claude Code runs them all.
-        #   block-stale-push (implement): origin/main is not an ancestor of HEAD.
-        #   block-closed-pr-push (fix): the PR is no longer open. The PR number
-        #     is written into the command here, so the session can't change it.
-        #   block-conflict-marker-push (implement, fix): the branch's changes
-        #     carry a leftover merge-conflict marker line.
-        scripts="$(cd "$GITHUB_ACTION_PATH/../../.." && pwd)/scripts"
-        add_hook() {
-          jq --arg cmd "$1" '.hooks.PreToolUse += [{matcher: "Bash", hooks: [{type: "command", command: $cmd}]}]' \
-            /etc/claude-code/managed-settings.json | sudo tee /etc/claude-code/managed-settings.json.new >/dev/null
-          sudo mv /etc/claude-code/managed-settings.json.new /etc/claude-code/managed-settings.json
-        }
-        if [[ "$BLOCK_STALE_PUSH" == "true" ]]; then
-          add_hook "$scripts/block-stale-push.sh"
-        fi
-        if [[ "$BLOCK_CLOSED_PR_PUSH" == "true" ]]; then
-          if [[ ! "$PR" =~ ^[0-9]+$ ]]; then
-            echo "::error::block-closed-pr-push needs the pr input set to a PR number (got '$PR')."
-            exit 1
-          fi
-          add_hook "$scripts/block-closed-pr-push.sh $PR"
-        fi
-        if [[ "$BLOCK_CONFLICT_MARKER_PUSH" == "true" ]]; then
-          add_hook "$scripts/block-conflict-marker-push.sh"
-        fi
-        jq . /etc/claude-code/managed-settings.json >/dev/null
-
-    - name: Export the Claude Code environment
+    - name: Export shared agent paths
       id: paths
       shell: bash
       env:
@@ -321,11 +218,7 @@ runs:
       run: | # zizmor: ignore[github-env] -- fixed names; the URL comes from a repo variable
         root="$(cd "$GITHUB_ACTION_PATH/../../.." && pwd)"
         {
-          echo "ANTHROPIC_BASE_URL=${PROXY_URL%/}"
-          echo "ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-5"
-          echo "ANTHROPIC_DEFAULT_SONNET_MODEL=claude-sonnet-5-5"
-          echo "ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-5-5"
-          echo "DISABLE_AUTOUPDATER=1"
+          echo "AGENT_PROXY_BASE_URL=${PROXY_URL%/}"
           # gh then targets this repo from any directory, not only the clone.
           echo "GH_REPO=$GITHUB_REPOSITORY"
           echo "AGENT_WORKFLOWS_DIR=$root"
@@ -333,10 +226,7 @@ runs:
         echo "$root/scripts" >>"$GITHUB_PATH"
         # bin/gh wraps gh and goes ahead of the system gh; its header says why.
         echo "$root/bin" >>"$GITHUB_PATH"
-        {
-          echo "prompt-file=$root/prompts/unattended.md"
-          echo "scripts-dir=$root/scripts"
-        } >>"$GITHUB_OUTPUT"
+        echo "scripts-dir=$root/scripts" >>"$GITHUB_OUTPUT"
 
     - name: Check the PR is still open
       id: pr-state
@@ -346,36 +236,119 @@ runs:
         GH_TOKEN: ${{ steps.token.outputs.token }}
         REPO: ${{ github.repository }}
         NUMBER: ${{ inputs.pr }}
-      run: |
-        # The script writes its outputs to $GITHUB_OUTPUT itself.
-        "$GITHUB_ACTION_PATH/../../../scripts/pr-open.sh"
+      run: '"$GITHUB_ACTION_PATH/../../../scripts/pr-open.sh"'
 
-    - name: Link the shared skills
+    - name: Join the tailnet (workload identity)
+      if: inputs.tailscale-audience != '' && steps.pr-state.outputs.open != 'false'
+      uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+      with:
+        oauth-client-id: ${{ inputs.tailscale-client-id }}
+        audience: ${{ inputs.tailscale-audience }}
+        tags: ${{ inputs.tailscale-tags }}
+
+    - name: Mint a single-use Tailscale auth key (OAuth client)
+      id: tailscale-key
+      if: inputs.tailscale-audience == '' && steps.pr-state.outputs.open != 'false'
       shell: bash
+      env:
+        TS_CLIENT_ID: ${{ inputs.tailscale-client-id }}
+        TS_SECRET: ${{ inputs.tailscale-oauth-secret }}
+        TAGS: ${{ inputs.tailscale-tags }}
+      run: '"$GITHUB_ACTION_PATH/../../../scripts/tailscale-authkey.sh"'
+
+    - name: Join the tailnet (OAuth client)
+      if: inputs.tailscale-audience == '' && steps.pr-state.outputs.open != 'false'
+      uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+      with:
+        authkey: ${{ steps.tailscale-key.outputs.authkey }}
+
+    - name: Wait for the LLM gateway
+      if: steps.pr-state.outputs.open != 'false'
+      shell: bash
+      env:
+        PROXY_URL: ${{ inputs.proxy-base-url }}
+        PROXY_KEY: ${{ inputs.proxy-api-key }}
       run: |
-        # Serve this repo's vendored skills as user-level (personal) skills, for
-        # every caller. Claude Code ranks personal over project, so these
-        # override a consumer's own .claude/skills copy with the same name.
-        src="$AGENT_WORKFLOWS_DIR/.agents/skills"
-        dest="$HOME/.claude/skills"
-        mkdir -p "$dest"
-        linked=0
-        for dir in "$src"/*/; do
-          dir="${dir%/}"
-          name="$(basename "$dir")"
-          [[ -f "$dir/SKILL.md" ]] || continue
-          if [[ -e "$dest/$name" && ! -L "$dest/$name" ]]; then
-            echo "::warning::$dest/$name already exists and is not a link; left as is."
-            continue
-          fi
-          ln -sfn "$dir" "$dest/$name"
-          linked=$((linked + 1))
+        echo "::add-mask::$PROXY_KEY"
+        base="${PROXY_URL%/}"
+        code=000
+        # New tailnet peers become reachable after a short delay, so retry for about a minute.
+        for attempt in $(seq 1 12); do
+          code="$(curl -q -sS -o /dev/null -w '%{http_code}' --max-time 10 -K - <<EOF || true
+        url = "$base/v1/models"
+        header = "Authorization: Bearer $PROXY_KEY"
+        header = "x-api-key: $PROXY_KEY"
+        header = "anthropic-version: 2023-06-01"
+        EOF
+          )"
+          [[ "$code" == "200" ]] && break
+          echo "Gateway check attempt $attempt: HTTP $code"
+          sleep 5
         done
-        if [[ "$linked" == 0 ]]; then
-          echo "::error::Linked no skills from $src: no folder with a SKILL.md that isn't already a real folder in $dest."
+        if [[ "$code" != "200" ]]; then
+          echo "::error title=LLM gateway unreachable::GET $base/v1/models returned HTTP $code. Check that the runner joined the tailnet as tag:gha-agent, that the ACL lets it reach the gateway, and that AGENT_PROXY_API_KEY is valid."
           exit 1
         fi
-        echo "Linked $linked skills from $src into $dest"
+        echo "LLM gateway reachable at $base"
+
+    - name: Resolve the Route (Harness, Provider, Model, Effort)
+      id: route
+      if: steps.pr-state.outputs.open != 'false'
+      shell: bash
+      env:
+        STAGE: ${{ inputs.stage }}
+        TIER: ${{ inputs.tier }}
+        HARNESS_OVERRIDE: ${{ inputs.harness-override }}
+        AGENT_PROXY_BASE_URL: ${{ inputs.proxy-base-url }}
+        AGENT_PROXY_API_KEY: ${{ inputs.proxy-api-key }}
+        AGENT_USAGE_STATUS_URL: ${{ inputs.usage-status-url }}
+      run: |
+        "$AGENT_WORKFLOWS_DIR/scripts/resolve-route.sh"
+
+    - name: Export resolved Route metadata
+      if: steps.pr-state.outputs.open != 'false'
+      shell: bash
+      env:
+        ROUTE: ${{ steps.route.outputs.route }}
+        HARNESS: ${{ steps.route.outputs.harness }}
+        PROVIDER: ${{ steps.route.outputs.provider }}
+        MODEL: ${{ steps.route.outputs.model }}
+        EFFORT: ${{ steps.route.outputs.effort }}
+      run: | # zizmor: ignore[github-env] -- fixed names resolved from catalog
+        {
+          echo "AGENT_ROUTE=$ROUTE"
+          echo "AGENT_HARNESS=$HARNESS"
+          echo "AGENT_PROVIDER=$PROVIDER"
+          echo "AGENT_MODEL=$MODEL"
+          echo "AGENT_EFFORT=$EFFORT"
+        } >>"$GITHUB_ENV"
+
+    - name: Install the selected Harness
+      if: steps.pr-state.outputs.open != 'false'
+      shell: bash
+      env:
+        HARNESS: ${{ steps.route.outputs.harness }}
+      run: |
+        adapter="$AGENT_WORKFLOWS_DIR/scripts/harnesses/${HARNESS}.sh"
+        [[ -x "$adapter" ]] || { echo "::error::Unknown harness '$HARNESS'"; exit 1; }
+        "$adapter" install
+
+    - name: Configure the selected Harness
+      id: configure
+      if: steps.pr-state.outputs.open != 'false'
+      shell: bash
+      env:
+        HARNESS: ${{ steps.route.outputs.harness }}
+        AGENT_MODEL: ${{ steps.route.outputs.model }}
+        AGENT_EFFORT: ${{ steps.route.outputs.effort }}
+        AGENT_AVAILABLE_MODELS: ${{ steps.route.outputs.available_models }}
+        AGENT_PROXY_BASE_URL: ${{ inputs.proxy-base-url }}
+        BLOCK_STALE_PUSH: ${{ inputs.block-stale-push }}
+        BLOCK_CLOSED_PR_PUSH: ${{ inputs.block-closed-pr-push }}
+        BLOCK_CONFLICT_MARKER_PUSH: ${{ inputs.block-conflict-marker-push }}
+        PR: ${{ inputs.pr }}
+      run: |
+        "$AGENT_WORKFLOWS_DIR/scripts/harnesses/${HARNESS}.sh" configure
 
     - name: Check out the repository
       if: inputs.checkout == 'true' && steps.pr-state.outputs.open != 'false'
@@ -412,9 +385,6 @@ runs:
         SETUP_COMMAND: ${{ inputs.setup-command }}
         BUN_PATH: ${{ steps.setup-bun.outputs.bun-path }}
       run: |
-        # One retry after a pause: a mirror or registry blip (apt, npm) shouldn't
-        # fail the whole job. A second failure fails the step. bun-path is
-        # written only after an install succeeds.
         rc=0
         bash -euo pipefail -c "$SETUP_COMMAND" || rc=$?
         if [ "$rc" -ne 0 ]; then
@@ -424,12 +394,9 @@ runs:
         fi
         echo "bun-path=$BUN_PATH" >>"$GITHUB_OUTPUT"
 
-    # After the managed settings and the setup command: root work belongs in
-    # the setup command, and nothing may write to the runner install or
-    # /opt/runner-cache after this step. Installs the rootless Docker extras
-    # and locks the runner install while root is still there, then fails the
-    # job if sudo or the rootful Docker socket still work, or if the session's
-    # user can still change the runner install.
+    # After harness install, managed settings, and the setup command: root work
+    # belongs above, and nothing may write to the runner install or
+    # /opt/runner-cache after this step.
     - name: Drop root before the session
       shell: bash
       run: '"$GITHUB_ACTION_PATH/../../../scripts/drop-root.sh"'

@@ -17,6 +17,10 @@ on:
         description: Dependency install command. Empty uses vars.AGENT_SETUP_COMMAND, then bun install --frozen-lockfile. "none" skips it.
         type: string
         default: ""
+      harness:
+        description: Optional harness override (e.g. claude, agy). Empty uses repo config.
+        type: string
+        default: ""
     secrets:
       AGENT_APP_PRIVATE_KEY:
         required: false
@@ -39,7 +43,7 @@ jobs:
       pull-requests: read
     outputs:
       ok: ${{ steps.gate.outputs.ok }}
-      model: ${{ steps.gate.outputs.model }}
+      tier: ${{ steps.gate.outputs.tier }}
       number: ${{ steps.gate.outputs.number }}
       author_trusted: ${{ steps.gate.outputs.author_trusted }}
     steps:
@@ -83,20 +87,29 @@ jobs:
           tailscale-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           proxy-base-url: ${{ vars.AGENT_PROXY_BASE_URL }}
           proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
+          usage-status-url: ${{ vars.AGENT_USAGE_STATUS_URL }}
+          stage: triage
+          tier: ${{ needs.gate.outputs.tier }}
+          harness-override: ${{ inputs.harness }}
           setup-command: ${{ inputs.setup-command || vars.AGENT_SETUP_COMMAND || 'bun install --frozen-lockfile' }}
 
       - name: Triage
-        id: claude
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
+        id: session
+        uses: soodoh/agent-workflows/.github/actions/agent-run@main
         with:
-          github_token: ${{ steps.setup.outputs.token }}
-          bot_id: ${{ steps.setup.outputs.bot-id }}
-          bot_name: ${{ steps.setup.outputs.bot-name }}
-          allowed_bots: ${{ steps.setup.outputs.app-slug }}
-          classify_inline_comments: "false"
-          path_to_bun_executable: ${{ steps.setup.outputs.bun-path }}
+          harness: ${{ steps.setup.outputs.harness }}
+          provider: ${{ steps.setup.outputs.provider }}
+          model: ${{ steps.setup.outputs.model }}
+          effort: ${{ steps.setup.outputs.effort }}
+          github-token: ${{ steps.setup.outputs.token }}
+          proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
+          system-prompt-file: ${{ steps.setup.outputs.prompt-file }}
+          disallowed-commands: |
+            git push
+            git commit
+            gh issue close
+            gh pr merge
+          print-timeout: 50m
           prompt: |
             /triage Triage issue #${{ needs.gate.outputs.number }}.
 
@@ -104,7 +117,7 @@ jobs:
             - Triage only issue #${{ needs.gate.outputs.number }}; skip the overview of other issues.
             - Where the skill says to recommend and wait for direction, decide and apply the outcome yourself.
             - ${{ needs.gate.outputs.author_trusted == 'true' && 'The author is the owner or the Agent App, so `ready-for-agent` is allowed.' || 'The author is not the owner or the Agent App. Never apply `ready-for-agent`; use `ready-for-human` or `needs-info`, and say in your comment what an agent brief would need.' }}
-            - Apply `ready-for-agent` only when you reproduced the bug (for a bug) or the request is clear and complete (for an enhancement). Post the agent brief with it. Add `model:opus` as well when the work is complex: cross-cutting, architectural, or touching many modules.
+            - Apply `ready-for-agent` only when you reproduced the bug (for a bug) or the request is clear and complete (for an enhancement). Post the agent brief with it. Add `tier:strong` as well when the work is complex: cross-cutting, architectural, or touching many modules.
             - If the issue is a sub-issue and an open sibling (another sub-issue of the same parent) will edit the same files or make the same hard-to-reverse decision (stored data, migrations, sync or wire formats), and that sibling is `ready-for-agent`, `agent-working` or has an open `agent/<n>-*` PR, make this issue blocked by that sibling (`gh issue edit <this issue> --add-blocked-by <sibling>`, see docs/agents/issue-tracker.md) before you apply `ready-for-agent`, and mention the edge in the agent brief. Never block a sibling on this issue. Skip a sibling that this issue already blocks, directly or through other open issues, because the edge would make a cycle and neither could start. Add no edge for siblings that share nothing.
             - Whatever the parent of this issue, list the open PRs on `agent/<n>-*` branches (`gh pr list --state open --limit 200 --json number,headRefName,files`; keep those whose head branch starts `agent/`). `<n>` is the number in the branch name. Skip the PR whose `<n>` is this issue, an `<n>` that is already closed, and PRs on other branches (owner and Renovate PRs). If a PR changes a file that the work in your agent brief will edit, or makes the same hard-to-reverse decision (stored data, migrations, sync or wire formats, a shared contract or schema), make this issue blocked by issue `<n>` (`gh issue edit <this issue> --add-blocked-by <n>`, see docs/agents/issue-tracker.md) before you apply `ready-for-agent`, and name the edge and the shared file or decision in the agent brief. Shared docs don't count as overlap: `README.md`, anything under `docs/`, and changelog files. In soodoh/agent-workflows, new cases added to `dev/test.sh` and new scenario directories under `dev/fixtures/` don't count either (the `files` list shows only paths and line counts, so read `gh pr diff <n>` to tell added cases from other changes). Code, scripts, workflows, prompts, actions, config, contracts and schemas do count, including other changes to `dev/test.sh`, by the PR or by the brief's work (its runner or shared helpers such as `expect_call` and `expect_output`) and edits to existing fixtures under `dev/fixtures/`. Don't skip a PR because it is labelled `ready-for-human`; it is still open and its changes will still land. Never block issue `<n>` on this issue. Skip an `<n>` that this issue already blocks, directly or through other open issues, because the edge would make a cycle and neither could start.
             - Before you apply `ready-for-agent` to a ticket that is blocked by another open issue or PR, add every native blocked-by edge first. Then read back `gh api repos/<owner>/<repo>/issues/${{ needs.gate.outputs.number }} --jq .issue_dependencies_summary.blocked_by` until it is at least the number of open blockers you added: the count can lag the edge by a few seconds, so re-read every few seconds for up to about a minute. Apply `ready-for-agent` only after that, because the label starts implement at once and the gate can only refuse edges it can see. If the count never reaches that number, don't apply `ready-for-agent`; apply `ready-for-human` and say in your comment that the blocked-by edge didn't register. Note it in your run notes.
@@ -114,23 +127,11 @@ jobs:
             - If the code the issue is about isn't on `origin/<default branch>` but is on a pushed `agent/*` branch that the issue names, fetch it (`git fetch origin <branch>`) and check the issue's premises against `origin/<branch>` before you ask the owner anything.
             - Otherwise apply `needs-info` (triage notes with specific questions for the reporter) or `ready-for-human` (with the reason).
             - Don't close issues or apply `wontfix`; recommend it in your comment and apply `ready-for-human`.
-            - Check whether `.out-of-scope/` exists by running `test -d .out-of-scope && echo present || echo absent` as its own Bash call, not chained with other commands (the `&&` and `||` inside it are fine: it always prints its answer and exits 0). Read `.out-of-scope/` only if it prints `present`. When you recommend `wontfix` for a rejected enhancement, put the proposed `.out-of-scope/<concept>.md` text, in the format from `OUT-OF-SCOPE.md`, in your comment so the owner can commit it.
+            - Check whether `.out-of-scope/` exists by running `test -d .out-of-scope && echo present || echo absent` as its own command call, not chained with other commands (the `&&` and `||` inside it are fine: it always prints its answer and exits 0). Read `.out-of-scope/` only if it prints `present`. When you recommend `wontfix` for a rejected enhancement, put the proposed `.out-of-scope/<concept>.md` text, in the format from `OUT-OF-SCOPE.md`, in your comment so the owner can commit it.
             - Don't commit, push, or edit files. Put proposed glossary or ADR changes in your comment.
             - If you need the owner's input before you can decide, follow the unattended rules for asking.
             - Remove `needs-triage` when you apply another state label.
             ${{ inputs.reason == 'owner-replied' && '- The owner replied to your earlier question. Read the latest comments and your handoff note, then continue.' || '' }}
-          claude_args: >-
-            --model ${{ needs.gate.outputs.model }}
-            --effort high
-            --permission-mode bypassPermissions
-            --append-system-prompt-file ${{ steps.setup.outputs.prompt-file }}
-            --disallowedTools "Bash(git push:*)" "Bash(git commit:*)" "Bash(gh issue close:*)" "Bash(gh pr merge:*)"
-
-      - name: Summarize the session
-        if: always() && steps.claude.outputs.execution_file != ''
-        env:
-          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
-        run: '"$AGENT_WORKFLOWS_DIR/scripts/session-summary.sh"'
 
       # Last step: the token is useless once the job ends.
       - name: Revoke the App token

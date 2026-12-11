@@ -24,6 +24,10 @@ on:
         description: Turn on auto-merge for the PR. Off leaves every PR for the owner to merge or close.
         type: boolean
         default: true
+      harness:
+        description: Optional harness override (e.g. claude, agy). Empty uses repo config.
+        type: string
+        default: ""
     secrets:
       AGENT_APP_PRIVATE_KEY:
         required: false
@@ -46,7 +50,7 @@ jobs:
       pull-requests: read
     outputs:
       ok: ${{ steps.gate.outputs.ok }}
-      model: ${{ steps.gate.outputs.model }}
+      tier: ${{ steps.gate.outputs.tier }}
       branch: ${{ steps.gate.outputs.branch }}
       number: ${{ steps.gate.outputs.number }}
     steps:
@@ -89,7 +93,7 @@ jobs:
     # failure or cancellation.
     outputs:
       setup-outcome: ${{ steps.setup.outcome }}
-      session-outcome: ${{ steps.claude.outcome }}
+      session-outcome: ${{ steps.session.outcome }}
     steps:
       - name: Set up the agent
         id: setup
@@ -107,6 +111,10 @@ jobs:
           tailscale-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           proxy-base-url: ${{ vars.AGENT_PROXY_BASE_URL }}
           proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
+          usage-status-url: ${{ vars.AGENT_USAGE_STATUS_URL }}
+          stage: implement
+          tier: ${{ needs.gate.outputs.tier }}
+          harness-override: ${{ inputs.harness }}
           setup-command: ${{ inputs.setup-command || vars.AGENT_SETUP_COMMAND || 'bun install --frozen-lockfile' }}
           block-stale-push: "true"
           block-conflict-marker-push: "true"
@@ -124,18 +132,18 @@ jobs:
       # stopped here fails this step; the steps below still run (if: always()),
       # and check-pr, which mints its own token, handles the missing PR.
       - name: Implement
-        id: claude
+        id: session
         timeout-minutes: 50
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.AGENT_PROXY_API_KEY }}
+        uses: soodoh/agent-workflows/.github/actions/agent-run@main
         with:
-          github_token: ${{ steps.setup.outputs.token }}
-          bot_id: ${{ steps.setup.outputs.bot-id }}
-          bot_name: ${{ steps.setup.outputs.bot-name }}
-          allowed_bots: ${{ steps.setup.outputs.app-slug }}
-          classify_inline_comments: "false"
-          path_to_bun_executable: ${{ steps.setup.outputs.bun-path }}
+          harness: ${{ steps.setup.outputs.harness }}
+          provider: ${{ steps.setup.outputs.provider }}
+          model: ${{ steps.setup.outputs.model }}
+          effort: ${{ steps.setup.outputs.effort }}
+          github-token: ${{ steps.setup.outputs.token }}
+          proxy-api-key: ${{ secrets.AGENT_PROXY_API_KEY }}
+          system-prompt-file: ${{ steps.setup.outputs.prompt-file }}
+          print-timeout: 50m
           prompt: |
             /implement #${{ needs.gate.outputs.number }}
 
@@ -150,23 +158,12 @@ jobs:
             While `/implement` runs, don't file issues for follow-ups or out-of-scope problems yet, and don't comment on matching issues. Note each one the unattended rules ("Scope beyond the ticket", "Out-of-scope problems") ask you to track, and handle them in step 2 below, after the push, so the code they are about is on a branch triage can read.
 
             When the work is committed and reviewed:
-            1. Run `git fetch origin main`. If main has moved, rebase onto `origin/main`, resolve conflicts (follow the repo's AGENTS.md for anything numbered, such as migrations), apply the steering-doc check above and run the checks again. Then push with `git push origin HEAD` in a Bash call of its own, after the rebase and checks.
-            2. Handle the follow-ups and out-of-scope problems you noted, as the unattended rules say, in this repository. Name the branch `${{ needs.gate.outputs.branch }}` in each issue body you file and each comment you post, so triage can read the code there before the PR merges. Then draft the PR body with `Closes #${{ needs.gate.outputs.number }}` in it. If the agent brief has a **Decision** heading, copy that decision and its evidence into the body, so the owner can review it after merge. Then check each claim in the draft against the branch before you open the PR, because the code review never saw the body. Check what the tests cover, what scripts and fixtures do, file and script names, and any follow-up the body says exists. Every follow-up the body promises must already be filed in this repository (see "Scope beyond the ticket" in the unattended rules) and linked by number. Each claim about how GitHub Actions, Claude Code or a GitHub API response behaves must cite a source (vendor docs or live read-only data) or be marked unverified. This is the rule in the Verification section of `docs/agents/workflow.md` in soodoh/agent-workflows. Also check every sentence you took from the agent brief against the branch, wherever it ended up: in the body, or in docs and comments in the diff. If one is wrong in the diff, fix it, run the checks the repo's AGENTS.md asks for, commit, and push with `git push origin HEAD` in a Bash call of its own before you open the PR. If one is wrong in the body, fix the body.
+            1. Run `git fetch origin main`. If main has moved, rebase onto `origin/main`, resolve conflicts (follow the repo's AGENTS.md for anything numbered, such as migrations), apply the steering-doc check above and run the checks again. Then push with `git push origin HEAD` in a command call of its own, after the rebase and checks.
+            2. Handle the follow-ups and out-of-scope problems you noted, as the unattended rules say, in this repository. Name the branch `${{ needs.gate.outputs.branch }}` in each issue body you file and each comment you post, so triage can read the code there before the PR merges. Then draft the PR body with `Closes #${{ needs.gate.outputs.number }}` in it. If the agent brief has a **Decision** heading, copy that decision and its evidence into the body, so the owner can review it after merge. Then check each claim in the draft against the branch before you open the PR, because the code review never saw the body. Check what the tests cover, what scripts and fixtures do, file and script names, and any follow-up the body says exists. Every follow-up the body promises must already be filed in this repository (see "Scope beyond the ticket" in the unattended rules) and linked by number. Each claim about how GitHub Actions, a harness CLI or a GitHub API response behaves must cite a source (vendor docs or live read-only data) or be marked unverified. This is the rule in the Verification section of `docs/agents/workflow.md` in soodoh/agent-workflows. Also check every sentence you took from the agent brief against the branch, wherever it ended up: in the body, or in docs and comments in the diff. If one is wrong in the diff, fix it, run the checks the repo's AGENTS.md asks for, commit, and push with `git push origin HEAD` in a command call of its own before you open the PR. If one is wrong in the body, fix the body.
             3. Open a PR against main with `gh pr create --body-file - <<'EOF'` and that body. Use a Conventional Commit title.
             4. ${{ inputs.auto-merge && 'Turn on auto-merge: `gh pr merge --auto --squash`.' || 'Leave the PR for the owner to merge or close: do not turn on auto-merge.' }}
             5. Don't close the issue yourself; the PR closes it when it merges.
             6. Post your run notes on issue #${{ needs.gate.outputs.number }}. If you rebased, say in them which new rules you applied, or that the steering docs didn't change.
-          claude_args: >-
-            --model ${{ needs.gate.outputs.model }}
-            --effort high
-            --permission-mode bypassPermissions
-            --append-system-prompt-file ${{ steps.setup.outputs.prompt-file }}
-
-      - name: Summarize the session
-        if: always() && steps.claude.outputs.execution_file != ''
-        env:
-          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
-        run: '"$AGENT_WORKFLOWS_DIR/scripts/session-summary.sh"'
 
       # Last step: the token is useless once the job ends.
       - name: Revoke the App token
@@ -216,7 +213,7 @@ jobs:
           REPO: ${{ github.repository }}
           NUMBER: ${{ needs.gate.outputs.number }}
           BRANCH: ${{ needs.gate.outputs.branch }}
-          CLAUDE_OUTCOME: ${{ needs.implement.outputs.session-outcome }}
+          SESSION_OUTCOME: ${{ needs.implement.outputs.session-outcome }}
           AUTO_MERGE: ${{ inputs.auto-merge }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -268,7 +265,7 @@ jobs:
             next="The daily sweep will try once more."
           fi
           gh issue comment "$NUMBER" -R "$REPO" --body "$NO_PR_MARKER
-          @soodoh the implement run ended ($CLAUDE_OUTCOME) without a PR for \`$BRANCH\`: $RUN_URL. $next" >/dev/null
+          @soodoh the implement run ended ($SESSION_OUTCOME) without a PR for \`$BRANCH\`: $RUN_URL. $next" >/dev/null
           echo "::warning::No PR was opened for #$NUMBER (run $misses)."
 
       # Last step: the token is useless once the job ends.

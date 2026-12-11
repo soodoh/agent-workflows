@@ -16,12 +16,14 @@ LABEL_WORKING="agent-working"
 LABEL_WAITING="agent-waiting"
 LABEL_HUMAN="ready-for-human"
 LABEL_TRIAGE="needs-triage"
+LABEL_TIER_STRONG="tier:strong"
+# Backwards-compatible alias for tier:strong.
 LABEL_OPUS="model:opus"
 LABEL_MAP="wayfinder:map"
 
-# Model IDs. These are the only models the managed settings allow.
-MODEL_OPUS="claude-opus-5-5"
-MODEL_SONNET="claude-sonnet-5-5"
+# Model tiers resolved to concrete (harness, provider, model, effort) in agent-setup.
+TIER_STRONG="strong"
+TIER_STANDARD="standard"
 
 # The runner image's rootful Docker socket, which drop-root.sh makes root-only.
 ROOTFUL_DOCKER_SOCKET="unix:///var/run/docker.sock"

@@ -22,7 +22,7 @@ case "${1-}" in
 esac
 
 echo "shellcheck"
-shellcheck scripts/*.sh scripts/lib/*.sh dev/*.sh dev/stub-gh bin/gh
+shellcheck scripts/*.sh scripts/lib/*.sh scripts/harnesses/*.sh dev/*.sh dev/stub-gh bin/gh
 
 # Scripts that are run directly must be 100755 in the index, which is what gets
 # committed and checked out. scripts/lib/*.sh is sourced, so it is exempt: the
@@ -34,7 +34,7 @@ checked=0
 while IFS=$' \t' read -r file_mode _ _ file; do
   checked=$((checked + 1))
   [[ "$file_mode" == 100755 ]] || not_executable+=("$file")
-done < <(git ls-files -s -- ':(glob)scripts/*.sh' ':(glob)dev/*.sh' dev/stub-gh bin/gh)
+done < <(git ls-files -s -- ':(glob)scripts/*.sh' ':(glob)scripts/harnesses/*.sh' ':(glob)dev/*.sh' dev/stub-gh bin/gh)
 # A failed git ls-files in the process substitution above isn't seen by set -e.
 ((checked > 0)) || { echo "file modes: git ls-files listed no scripts" >&2; exit 1; }
 if ((${#not_executable[@]})); then

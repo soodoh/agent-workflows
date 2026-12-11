@@ -82,7 +82,7 @@ labels=(
   "agent-working|5319e7|An agent is working on this issue"
   "agent-waiting|fbca04|An agent asked the owner a question and stopped"
   "retro|c5def5|Filed by the agent retro"
-  "model:opus|0e8a16|Implement with Opus instead of Sonnet"
+  "tier:strong|0e8a16|Implement and fix with the strong model tier"
   "needs-triage|ededed|Maintainer needs to evaluate"
   "needs-info|d876e3|Waiting on the reporter"
   "ready-for-agent|0e8a16|Fully specified; an AFK agent can take it"
