@@ -29,6 +29,8 @@ enum TopCommand {
     Issues(commands::issues::IssuesArgs),
     /// Export or import Local Tracker issues via the Daemon API.
     Tracker(commands::tracker::TrackerArgs),
+    /// Verify SecretRefs, ai-usage freshness/caps, and Gateway reachability for Routes.
+    Smoke(commands::smoke::SmokeArgs),
 }
 
 #[tokio::main]
@@ -51,5 +53,6 @@ async fn main() -> Result<()> {
         TopCommand::Daemon(args) => commands::daemon::run(args).await,
         TopCommand::Issues(args) => commands::issues::run(args).await,
         TopCommand::Tracker(args) => commands::tracker::run(args).await,
+        TopCommand::Smoke(args) => commands::smoke::run(args).await,
     }
 }

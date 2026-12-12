@@ -3,6 +3,7 @@ pub mod daemon;
 pub mod init;
 pub mod issues;
 pub mod project;
+pub mod smoke;
 pub mod tracker;
 
 use std::fs;

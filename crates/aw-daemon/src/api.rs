@@ -1,4 +1,5 @@
-use aw_core::config::{ConfigExplainEntry, DaemonConfig, ResolvedProjectPolicy};
+use aw_core::config::{ConfigExplainEntry, DaemonConfig, GatewayMode, ResolvedProjectPolicy};
+use aw_core::routing::{AttentionItem, DisqualifiedCandidate, ModelTier};
 use aw_core::tracker::{
     Comment, CommentId, Issue, IssuePriority, IssueRef, IssueStatus, LifecycleCategory,
     TrackerExportBundle, WorkflowRole,
@@ -217,4 +218,82 @@ pub struct TrackerImportRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrackerImportResponse {
     pub imported_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolveRouteRequest {
+    pub tier: ModelTier,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub route_override: Option<String>,
+    #[serde(default)]
+    pub deterministic_seed: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedRoutePayload {
+    pub route_id: String,
+    pub harness: String,
+    pub provider: String,
+    pub gateway: String,
+    pub gateway_mode: GatewayMode,
+    pub tier: ModelTier,
+    pub model: String,
+    pub gateway_model: String,
+    pub effort: String,
+    pub available_models: Vec<String>,
+    pub launch_policy: crate::routing::GatewayLaunchPolicy,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolveRouteResponse {
+    pub selected: Option<ResolvedRoutePayload>,
+    pub checked_candidates: usize,
+    pub eligible_candidates: usize,
+    pub disqualifications: Vec<DisqualifiedCandidate>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderHealthStatus {
+    pub provider: String,
+    pub gateway: String,
+    pub budgeted: bool,
+    pub healthy: bool,
+    pub reason: Option<String>,
+    pub last_checked_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GatewayHealthStatus {
+    pub gateway: String,
+    pub mode: GatewayMode,
+    pub reachable: Option<bool>,
+    pub discovered_models: usize,
+    pub error: Option<String>,
+    pub last_checked_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutingStatusResponse {
+    pub checked_at: DateTime<Utc>,
+    pub providers: Vec<ProviderHealthStatus>,
+    pub gateways: Vec<GatewayHealthStatus>,
+    pub budget_paused_providers: Vec<String>,
+    pub attention_items: Vec<AttentionItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttentionListResponse {
+    pub items: Vec<AttentionItem>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SmokeRequest {
+    #[serde(default)]
+    pub route: Option<String>,
+    #[serde(default)]
+    pub tier: Option<ModelTier>,
+    #[serde(default)]
+    pub project_id: Option<String>,
 }

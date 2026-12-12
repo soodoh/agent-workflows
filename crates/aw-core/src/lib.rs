@@ -1,5 +1,6 @@
 pub mod clock;
 pub mod config;
+pub mod routing;
 pub mod secrets;
 pub mod sqlite;
 pub mod tls;
