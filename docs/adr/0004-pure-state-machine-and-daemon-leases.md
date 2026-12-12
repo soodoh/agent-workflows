@@ -1,0 +1,16 @@
+# Use a fixed pure state machine with daemon-owned leases behind an EngineStore seam
+
+The Rust workflow engine implements the canonical six-**Stage** pipeline (`triage`, `to-tickets`, `implement`, `review`, `fix`, `retro`) and four deterministic **Engine Reactions** (`respond`, `ci-failure`, `unblock`, `pr-closed`) as a pure reducer—`(State, EngineEvent, Policy) -> Vec<EngineAction>`—backed by a pluggable `EngineStore` trait. In **Daemon** mode (local machines and self-hosted Docker), `SqliteEngineStore` owns the work queue, fenced TTL **Execution Leases**, typed **Attempt Budgets**, and **Attention Items** directly in SQLite WAL so follow-up **Stages** chain in-process without relying on external webhook round-trips; in ephemeral GitHub Actions runs, a stateless store adapter executes the same reducer without requiring a persistent database.
+
+## Considered Options
+
+- **User-defined arbitrary YAML/DAG workflow builder in v1.** Rejected because `agent-workflows`' value comes from its battle-tested guardrails (read-only review isolation, protected-path overrides, fail-closed merge gates, bounded fix budgets, and anti-loop unblocking). Turning the pipeline into a free-form DAG in v1 would add heavy schema/UI complexity while making safety invariants far harder to preserve; per-**Stage** **Automation Modes** (`auto`, `confirm`, `manual`, `off`), presets, and `merge_policy` cover single-operator and small-team flexibility cleanly.
+- **Keep tracker labels and HTML marker comments as the authoritative locks and budget counters.** Rejected because external trackers (GitHub Issues, Linear, Jira) lack atomic fenced TTL leases, scraping HTML marker comments (`<!-- agent:ci-fix -->`) is brittle and tracker-specific, and relying on external label/push events to chain follow-ups breaks local-only git mode and introduces webhook race conditions.
+- **Stateful daemon-only orchestration loop coupled directly to SQLite.** Rejected because GitHub Actions consumer repos still need to run the same workflow logic ephemerally without hosting a persistent daemon database.
+- **Fixed canonical pure reducer + `EngineStore` seam with daemon-owned leases and budgets (chosen).** Isolating transition logic in a pure reducer makes every guardrail unit-testable offline and identical across local, Docker, and GitHub Actions runtimes. Daemon SQLite provides atomic fenced TTL **Execution Leases**, crash-loop circuit breakers, head-SHA deduplication, and instant in-process chaining, while external tracker labels such as `agent-working` become best-effort visibility projections rather than locks.
+
+## Consequences
+
+- Downstream adapters (trackers, forges, interactive ACP sessions, and the GitHub Actions cutover) integrate by normalizing inputs into `EngineEvent`s and executing `EngineAction`s rather than duplicating transition rules.
+- External webhooks/pollers and direct in-process chaining can observe the same push or issue update concurrently, so the reducer strictly deduplicates `review` and `fix` enqueueing on `(change_id, head_sha)` and re-checks live state at dequeue time before starting any **Harness**.
+- Adding custom user-defined **Stages** in a future version remains possible by generalizing the internal transition table, without changing the `EngineEvent`/`EngineAction`/`EngineStore` boundary.
