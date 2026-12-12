@@ -8,6 +8,7 @@ pub mod forwarder;
 pub mod routing;
 pub mod server;
 pub mod state;
+mod tracker_routes;
 
 pub const API_VERSION: &str = "v1";
 

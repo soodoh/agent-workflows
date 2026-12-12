@@ -3610,6 +3610,7 @@ dependencies = [
  "aw-daemon",
  "chrono",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

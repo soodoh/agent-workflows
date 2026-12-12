@@ -4,11 +4,12 @@ use std::sync::{Arc, RwLock};
 
 use aw_core::config::{
     AppliedDaemonPatch, ConfigMutationScope, ConfigPatch, DaemonConfig, OperatorTokenConfig,
-    PatchError, REPO_CONFIG_REL_PATH, RepoConfig, apply_daemon_config_patch, compute_etag,
-    write_atomic,
+    PatchError, REPO_CONFIG_REL_PATH, RepoConfig, TrackerKind, apply_daemon_config_patch,
+    compute_etag, write_atomic,
 };
 use aw_core::secrets::{SecretResolver, SecretStore};
-use aw_core::{Clock, open_wal_database};
+use aw_core::tracker::{LocalSqliteTracker, LocalTrackerStore, TrackerError};
+use aw_core::{Clock, open_and_migrate_daemon_db};
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
@@ -82,6 +83,7 @@ pub struct DaemonState {
     clock: Arc<dyn Clock>,
     started_at: DateTime<Utc>,
     secrets: Arc<dyn SecretStore>,
+    local_tracker: LocalTrackerStore,
     route_resolver: Arc<RouteResolverService>,
     forwarder: RwLock<Option<Arc<LoopbackGatewayForwarder>>>,
     snapshot: RwLock<ConfigSnapshot>,
@@ -114,8 +116,11 @@ impl DaemonState {
         }
 
         let sqlite_path = data_dir.join("daemon.sqlite");
-        // Ensure bundled SQLite WAL opens cleanly at Daemon boot.
-        let _conn = open_wal_database(&sqlite_path)?;
+        let backup_dir = data_dir.join("backups");
+        // Run forward-only transactional migrations with VACUUM INTO pre-migration backup
+        // (retaining last 5) and fail closed if DB schema is newer than this binary (ADR-0013).
+        let conn = open_and_migrate_daemon_db(&sqlite_path, &backup_dir, clock.as_ref())?;
+        let local_tracker = LocalTrackerStore::from_connection(conn, clock.clone());
 
         let started_at = clock.now();
         let secret_resolver = Arc::new(SecretResolver::new(secrets.clone()));
@@ -128,6 +133,7 @@ impl DaemonState {
             clock,
             started_at,
             secrets,
+            local_tracker,
             route_resolver,
             forwarder: RwLock::new(None),
             snapshot: RwLock::new(ConfigSnapshot {
@@ -165,6 +171,42 @@ impl DaemonState {
 
     pub fn secret_store(&self) -> &Arc<dyn SecretStore> {
         &self.secrets
+    }
+
+    pub fn local_tracker_store(&self) -> &LocalTrackerStore {
+        &self.local_tracker
+    }
+
+    /// Resolves a built-in [`LocalSqliteTracker`] for a registered Project.
+    pub fn local_tracker_for_project(
+        &self,
+        project_id: &str,
+    ) -> Result<LocalSqliteTracker, DaemonApiError> {
+        let snap = self.snapshot();
+        let Some(project) = snap.config.projects.get(project_id) else {
+            return Err(DaemonApiError::NotFound(format!(
+                "project '{project_id}' is not registered"
+            )));
+        };
+
+        let preferred_prefix = match &project.tracker {
+            Some(cfg) if cfg.kind != TrackerKind::Local => {
+                return Err(DaemonApiError::Validation(format!(
+                    "project '{project_id}' is configured with tracker '{:?}', not local SQLite tracker",
+                    cfg.kind
+                )));
+            }
+            Some(cfg) => cfg.prefix.as_deref(),
+            None => None,
+        };
+
+        self.local_tracker
+            .project_tracker(project_id, preferred_prefix)
+            .map_err(|err| match err {
+                TrackerError::Validation(m) => DaemonApiError::Validation(m),
+                TrackerError::NotFound(m) => DaemonApiError::NotFound(m),
+                other => DaemonApiError::Internal(other.to_string()),
+            })
     }
 
     pub fn route_resolver(&self) -> &Arc<RouteResolverService> {

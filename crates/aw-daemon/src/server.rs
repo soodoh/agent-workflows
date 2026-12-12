@@ -427,6 +427,7 @@ pub fn build_router(state: Arc<DaemonState>, origin: RequestOrigin) -> Router {
                 .delete(handle_delete_secret)
                 .get(handle_get_secret_forbidden),
         )
+        .merge(crate::tracker_routes::tracker_routes())
         .route("/api/v1/routing/status", get(handle_routing_status))
         .route("/api/v1/routing/resolve", post(handle_routing_resolve))
         .route("/api/v1/attention", get(handle_list_attention))
