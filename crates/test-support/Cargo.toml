@@ -1,0 +1,19 @@
+[package]
+name = "test-support"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aw-core.workspace = true
+aw-daemon.workspace = true
+chrono.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
