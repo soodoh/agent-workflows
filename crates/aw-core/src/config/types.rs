@@ -472,6 +472,8 @@ impl DaemonProjectConfig {
 pub struct TrackerConfig {
     pub kind: TrackerKind,
     #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default)]
     pub repo: Option<String>,
     #[serde(default)]
     pub team: Option<String>,
