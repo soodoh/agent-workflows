@@ -57,6 +57,7 @@ enum Endpoint {
 pub struct DaemonClient {
     endpoint: Endpoint,
     bearer_token: Option<String>,
+    operator_handle: Option<String>,
 }
 
 impl DaemonClient {
@@ -64,6 +65,7 @@ impl DaemonClient {
         Self {
             endpoint: Endpoint::Unix(path.as_ref().to_path_buf()),
             bearer_token: None,
+            operator_handle: None,
         }
     }
 
@@ -73,11 +75,19 @@ impl DaemonClient {
         Self {
             endpoint: Endpoint::Http(trimmed),
             bearer_token: None,
+            operator_handle: None,
         }
     }
 
     pub fn with_bearer_token(mut self, token: impl Into<String>) -> Self {
         self.bearer_token = Some(token.into());
+        self
+    }
+
+    /// Sets an optional local Operator handle header (`X-AW-Operator`) honored strictly on
+    /// local `0600` UDS connections (remote HTTP always uses authenticated Bearer identity).
+    pub fn with_operator_handle(mut self, handle: impl Into<String>) -> Self {
+        self.operator_handle = Some(handle.into());
         self
     }
 
@@ -87,6 +97,15 @@ impl DaemonClient {
 
     pub async fn post_empty(&self, path: &str) -> Result<DaemonHttpResponse, ClientError> {
         self.request(Method::POST, path, None, None).await
+    }
+
+    pub async fn post_json<T: Serialize>(
+        &self,
+        path: &str,
+        body: &T,
+    ) -> Result<DaemonHttpResponse, ClientError> {
+        let bytes = serde_json::to_vec(body)?;
+        self.request(Method::POST, path, Some(bytes), None).await
     }
 
     pub async fn delete(&self, path: &str) -> Result<DaemonHttpResponse, ClientError> {
@@ -169,6 +188,9 @@ impl DaemonClient {
         }
         if let Some(token) = &self.bearer_token {
             builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if let Some(op) = &self.operator_handle {
+            builder = builder.header("x-aw-operator", op);
         }
 
         let req = builder

@@ -394,6 +394,7 @@ pub fn build_router(state: Arc<DaemonState>, origin: RequestOrigin) -> Router {
                 .delete(handle_delete_secret)
                 .get(handle_get_secret_forbidden),
         )
+        .merge(crate::tracker_routes::tracker_routes())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             operator_auth_middleware,
