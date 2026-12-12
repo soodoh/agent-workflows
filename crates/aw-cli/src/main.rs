@@ -25,6 +25,10 @@ enum TopCommand {
     Config(commands::config::ConfigArgs),
     /// Run or inspect the local headless Daemon.
     Daemon(commands::daemon::DaemonArgs),
+    /// Author, triage, search, and manage issues via the Daemon API.
+    Issues(commands::issues::IssuesArgs),
+    /// Export or import Local Tracker issues via the Daemon API.
+    Tracker(commands::tracker::TrackerArgs),
 }
 
 #[tokio::main]
@@ -45,5 +49,7 @@ async fn main() -> Result<()> {
         TopCommand::Project(args) => commands::project::run(args).await,
         TopCommand::Config(args) => commands::config::run(args).await,
         TopCommand::Daemon(args) => commands::daemon::run(args).await,
+        TopCommand::Issues(args) => commands::issues::run(args).await,
+        TopCommand::Tracker(args) => commands::tracker::run(args).await,
     }
 }
