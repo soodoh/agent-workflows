@@ -1,0 +1,17 @@
+# Ship a remote-capable TUI over a typed HTTP/WebSocket daemon in v1 and defer the Web UI to v2
+
+v1 ships only a pure-Rust TUI (and CLI) talking to a headless Axum **Daemon** over versioned REST (`/api/v1/...`) and a single multiplexed typed WebSocket (`/api/v1/ws`), deferring the embedded React + Tailwind + shadcn/ui Web UI and browser authentication (local email/password + OIDC) to v2. The **Daemon** listens on a local Unix Domain Socket (`0600`) by default and relies on external TLS termination (`tailscale serve`, `ssh -L`, or a reverse proxy) with per-**Operator** Bearer tokens for remote self-hosted Docker deployments, keeping v1 pure Rust with a minimal security surface while preserving a clean v2 Web UI seam.
+
+## Considered Options
+
+- **Ship both the TUI and an embedded React + Tailwind + shadcn/ui Web UI (with Argon2 password + OIDC auth) in v1.** Rejected for v1 because it introduces a dual Rust/Node build and release pipeline, pulls browser security and account lifecycle work (cookies, CSRF/Origin checks, CSP, admin bootstrap, password reset, OIDC callback/secret management) onto the critical path, and forces maintaining two interactive **Harness** session UIs in lockstep while the core engine and ACP UX are still settling.
+- **Rust-only RPC (`tarpc`) or gRPC (`tonic`) for the Daemon client protocol.** Rejected because `tarpc` locks out browser and non-Rust clients, and `tonic` adds `protoc` build tooling plus `tonic-web` friction for bidirectional browser streaming when a v2 Web UI arrives.
+- **In-Daemon TLS/ACME termination and single shared static API token.** Rejected because self-hosted Docker and tailnet environments already terminate TLS at `tailscale serve`, Caddy/Nginx/Traefik, or SSH tunnels, and a single shared token loses per-**Operator** attribution and individual credential revocation on a small-team shared runner.
+- **TUI-only v1 over an Axum REST + multiplexed WebSocket Daemon with external TLS and per-Operator auth (chosen).** Keeps v1 100% pure Rust with zero browser auth surface, serves local and remote terminal **Operators** identically (including multi-**Operator** live session observation with single-driver takeover and a daemon-hosted PTY channel over WebSocket for `terminal-auth` and native-CLI fallback), and guarantees that a future `--features web-ui` SPA can attach to the exact same API and pluggable Tower auth middleware without re-architecting the **Daemon**.
+
+## Consequences
+
+- The TUI must operate strictly as a client of `/api/v1/...` and `/api/v1/ws` and never read or write **Daemon** SQLite directly, ensuring local TUI, remote TUI, and any future v2 Web UI share one backend contract.
+- v1 omits mobile/tablet browser access and browser-only inspection of the built-in Local tracker; **Operators** using GitHub Issues or Linear retain browser/mobile visibility in those trackers alongside external notification channels.
+- Node/Vite/React tooling, `rust-embed`, OpenAPI/TypeScript codegen (`utoipa-axum`, `ts-rs`), and browser auth crates (`argon2`, `tower-sessions`, `axum-login`, `openidconnect`) are deferred until v2 work begins, which also removes `tower-sessions-sqlx-store` as a constraint on v1's SQLite crate choice.
+- Remote self-hosted Docker deployments require an external TLS layer (`tailscale serve`, reverse proxy, or SSH port forward) in front of the **Daemon**'s TCP listener rather than exposing raw HTTP directly.
