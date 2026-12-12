@@ -304,6 +304,11 @@ fn collect_secret_refs(cfg: &DaemonConfig) -> BTreeMap<String, SecretRef> {
             out.insert(format!("gateways.{gw_name}.status_api_key"), r.clone());
         }
     }
+    for (prov_name, prov) in &cfg.providers {
+        if let Some(r) = &prov.status_api_key {
+            out.insert(format!("providers.{prov_name}.status_api_key"), r.clone());
+        }
+    }
     for (proj_name, proj) in &cfg.projects {
         if let Some(tracker) = &proj.tracker
             && let Some(r) = &tracker.token
@@ -376,6 +381,60 @@ fn enforce_remote_mutation_policy(
             return Err(PatchError::RemoteMutationForbidden(format!(
                 "remote API cannot remove host-only '{}:' SecretRef at {path}",
                 before_ref.scheme()
+            )));
+        }
+    }
+
+    // 3. Block creating, mutating, or removing host-only file/command paths on Gateways & Providers.
+    for (name, after_gw) in &after.gateways {
+        let before_gw = before.gateways.get(name);
+        if before_gw.and_then(|g| g.status_command.as_ref()) != after_gw.status_command.as_ref() {
+            return Err(PatchError::RemoteMutationForbidden(format!(
+                "remote API cannot mutate host-only gateways.{name}.status_command"
+            )));
+        }
+        if before_gw.and_then(|g| g.status_file.as_ref()) != after_gw.status_file.as_ref() {
+            return Err(PatchError::RemoteMutationForbidden(format!(
+                "remote API cannot mutate host-only gateways.{name}.status_file"
+            )));
+        }
+        if before_gw.and_then(|g| g.auth_file.as_ref()) != after_gw.auth_file.as_ref() {
+            return Err(PatchError::RemoteMutationForbidden(format!(
+                "remote API cannot mutate host-only gateways.{name}.auth_file"
+            )));
+        }
+    }
+    for (name, before_gw) in &before.gateways {
+        if !after.gateways.contains_key(name)
+            && (before_gw.status_command.is_some()
+                || before_gw.status_file.is_some()
+                || before_gw.auth_file.is_some())
+        {
+            return Err(PatchError::RemoteMutationForbidden(format!(
+                "remote API cannot remove gateway '{name}' with host-only file/command settings"
+            )));
+        }
+    }
+    for (name, after_prov) in &after.providers {
+        let before_prov = before.providers.get(name);
+        if before_prov.and_then(|p| p.status_command.as_ref()) != after_prov.status_command.as_ref()
+        {
+            return Err(PatchError::RemoteMutationForbidden(format!(
+                "remote API cannot mutate host-only providers.{name}.status_command"
+            )));
+        }
+        if before_prov.and_then(|p| p.status_file.as_ref()) != after_prov.status_file.as_ref() {
+            return Err(PatchError::RemoteMutationForbidden(format!(
+                "remote API cannot mutate host-only providers.{name}.status_file"
+            )));
+        }
+    }
+    for (name, before_prov) in &before.providers {
+        if !after.providers.contains_key(name)
+            && (before_prov.status_command.is_some() || before_prov.status_file.is_some())
+        {
+            return Err(PatchError::RemoteMutationForbidden(format!(
+                "remote API cannot remove provider '{name}' with host-only file/command settings"
             )));
         }
     }

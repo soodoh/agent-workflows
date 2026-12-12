@@ -25,6 +25,8 @@ enum TopCommand {
     Config(commands::config::ConfigArgs),
     /// Run or inspect the local headless Daemon.
     Daemon(commands::daemon::DaemonArgs),
+    /// Verify SecretRefs, ai-usage freshness/caps, and Gateway reachability for Routes.
+    Smoke(commands::smoke::SmokeArgs),
 }
 
 #[tokio::main]
@@ -45,5 +47,6 @@ async fn main() -> Result<()> {
         TopCommand::Project(args) => commands::project::run(args).await,
         TopCommand::Config(args) => commands::config::run(args).await,
         TopCommand::Daemon(args) => commands::daemon::run(args).await,
+        TopCommand::Smoke(args) => commands::smoke::run(args).await,
     }
 }

@@ -333,11 +333,15 @@ fn apply_policy_layer(
         .crash_lease_attempts
         .apply(layer.budgets.crash_lease_attempts, source);
 
-    // Project routing (field-by-field)
+    // Project routing (field-by-field; `[routes].enabled` and `[routing].enabled_routes` both apply)
     resolved
         .routing
         .enabled_routes
         .apply(layer.routing.enabled_routes.clone(), source);
+    resolved
+        .routing
+        .enabled_routes
+        .apply(layer.routes.enabled.clone(), source);
     resolved
         .routing
         .strategy
@@ -426,6 +430,20 @@ pub fn explain_config(
         if let Some(status_key) = &gw.status_api_key {
             entries.push(ConfigExplainEntry {
                 key: format!("gateways.{gw_name}.status_api_key"),
+                value: serde_json::Value::String(format!(
+                    "[REDACTED ({}:...)]",
+                    status_key.scheme()
+                )),
+                source: ConfigSource::DaemonDefaults,
+                redacted: true,
+            });
+        }
+    }
+
+    for (prov_name, prov) in &daemon.providers {
+        if let Some(status_key) = &prov.status_api_key {
+            entries.push(ConfigExplainEntry {
+                key: format!("providers.{prov_name}.status_api_key"),
                 value: serde_json::Value::String(format!(
                     "[REDACTED ({}:...)]",
                     status_key.scheme()

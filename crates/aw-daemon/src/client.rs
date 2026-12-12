@@ -89,6 +89,15 @@ impl DaemonClient {
         self.request(Method::POST, path, None, None).await
     }
 
+    pub async fn post_json<T: Serialize>(
+        &self,
+        path: &str,
+        body: &T,
+    ) -> Result<DaemonHttpResponse, ClientError> {
+        let bytes = serde_json::to_vec(body)?;
+        self.request(Method::POST, path, Some(bytes), None).await
+    }
+
     pub async fn delete(&self, path: &str) -> Result<DaemonHttpResponse, ClientError> {
         self.request(Method::DELETE, path, None, None).await
     }
