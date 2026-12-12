@@ -58,14 +58,14 @@
         "strong": [
           {
             "model": "gemini-4-neon-high",
-            "gateway_model": "gemini-4-neon",
+            "gateway_model": "gemini-4-neon-high",
             "effort": "high"
           }
         ],
         "standard": [
           {
             "model": "gemini-4-carbon-high",
-            "gateway_model": "gemini-4-carbon",
+            "gateway_model": "gemini-4-carbon-high",
             "effort": "high"
           }
         ]

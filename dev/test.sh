@@ -3559,7 +3559,7 @@ write_gateway_fixtures() {
 {"data": [{"id": "claude-opus-5-5"}, {"id": "claude-sonnet-5-5"}]}
 JSON
   cat >"$CASE_DIR/v1beta.json" <<'JSON'
-{"models": [{"name": "models/gemini-4-neon"}, {"name": "models/gemini-4-carbon"}]}
+{"models": [{"name": "models/gemini-4-neon-high"}, {"name": "models/gemini-4-carbon-high"}]}
 JSON
 }
 
