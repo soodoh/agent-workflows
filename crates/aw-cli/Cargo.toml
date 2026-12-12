@@ -26,7 +26,9 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true
+chrono.workspace = true
 http.workspace = true
 predicates.workspace = true
 tempfile.workspace = true
 test-support.workspace = true
+wiremock.workspace = true

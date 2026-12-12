@@ -7,10 +7,13 @@ use aw_core::config::{
     PatchError, REPO_CONFIG_REL_PATH, RepoConfig, apply_daemon_config_patch, compute_etag,
     write_atomic,
 };
-use aw_core::secrets::SecretStore;
+use aw_core::secrets::{SecretResolver, SecretStore};
 use aw_core::{Clock, open_wal_database};
 use chrono::{DateTime, Utc};
 use thiserror::Error;
+
+use crate::forwarder::{ForwarderError, LoopbackGatewayForwarder};
+use crate::routing::RouteResolverService;
 
 #[derive(Debug, Error)]
 pub enum DaemonError {
@@ -36,6 +39,8 @@ pub enum DaemonError {
         #[source]
         source: std::io::Error,
     },
+    #[error("failed starting loopback gateway forwarder: {0}")]
+    Forwarder(#[from] ForwarderError),
 }
 
 #[derive(Debug, Error)]
@@ -77,6 +82,8 @@ pub struct DaemonState {
     clock: Arc<dyn Clock>,
     started_at: DateTime<Utc>,
     secrets: Arc<dyn SecretStore>,
+    route_resolver: Arc<RouteResolverService>,
+    forwarder: RwLock<Option<Arc<LoopbackGatewayForwarder>>>,
     snapshot: RwLock<ConfigSnapshot>,
 }
 
@@ -111,6 +118,8 @@ impl DaemonState {
         let _conn = open_wal_database(&sqlite_path)?;
 
         let started_at = clock.now();
+        let secret_resolver = Arc::new(SecretResolver::new(secrets.clone()));
+        let route_resolver = Arc::new(RouteResolverService::new(clock.clone(), secret_resolver));
         Ok(Self {
             config_path,
             socket_path,
@@ -119,6 +128,8 @@ impl DaemonState {
             clock,
             started_at,
             secrets,
+            route_resolver,
+            forwarder: RwLock::new(None),
             snapshot: RwLock::new(ConfigSnapshot {
                 raw_toml,
                 etag,
@@ -154,6 +165,18 @@ impl DaemonState {
 
     pub fn secret_store(&self) -> &Arc<dyn SecretStore> {
         &self.secrets
+    }
+
+    pub fn route_resolver(&self) -> &Arc<RouteResolverService> {
+        &self.route_resolver
+    }
+
+    pub fn set_forwarder(&self, forwarder: Arc<LoopbackGatewayForwarder>) {
+        *self.forwarder.write().expect("forwarder write lock") = Some(forwarder);
+    }
+
+    pub fn forwarder(&self) -> Option<Arc<LoopbackGatewayForwarder>> {
+        self.forwarder.read().expect("forwarder read lock").clone()
     }
 
     pub fn snapshot(&self) -> ConfigSnapshot {
@@ -200,32 +223,45 @@ impl DaemonState {
             Ok((raw, etag, cfg))
         })();
 
-        let mut guard = self.snapshot.write().expect("config snapshot write lock");
-        match attempt {
-            Ok((raw_toml, etag, config)) => {
-                guard.raw_toml = raw_toml;
-                guard.etag = etag.clone();
-                guard.config = config;
-                guard.last_reload_error = None;
-                tracing::info!(etag = %etag, "reloaded daemon configuration from disk");
-                ReloadOutcome {
-                    reloaded: true,
-                    etag,
-                    error: None,
+        let reloaded_cfg = {
+            let mut guard = self.snapshot.write().expect("config snapshot write lock");
+            match attempt {
+                Ok((raw_toml, etag, config)) => {
+                    guard.raw_toml = raw_toml;
+                    guard.etag = etag.clone();
+                    guard.config = config.clone();
+                    guard.last_reload_error = None;
+                    tracing::info!(etag = %etag, "reloaded daemon configuration from disk");
+                    Ok((
+                        ReloadOutcome {
+                            reloaded: true,
+                            etag,
+                            error: None,
+                        },
+                        config,
+                    ))
+                }
+                Err(err_msg) => {
+                    guard.last_reload_error = Some(err_msg.clone());
+                    tracing::warn!(
+                        error = %err_msg,
+                        "daemon config reload failed; keeping last-known-good configuration"
+                    );
+                    Err(ReloadOutcome {
+                        reloaded: false,
+                        etag: guard.etag.clone(),
+                        error: Some(err_msg),
+                    })
                 }
             }
-            Err(err_msg) => {
-                guard.last_reload_error = Some(err_msg.clone());
-                tracing::warn!(
-                    error = %err_msg,
-                    "daemon config reload failed; keeping last-known-good configuration"
-                );
-                ReloadOutcome {
-                    reloaded: false,
-                    etag: guard.etag.clone(),
-                    error: Some(err_msg),
-                }
+        };
+
+        match reloaded_cfg {
+            Ok((outcome, cfg)) => {
+                self.route_resolver.on_config_updated(&cfg);
+                outcome
             }
+            Err(outcome) => outcome,
         }
     }
 
@@ -271,6 +307,9 @@ impl DaemonState {
         guard.etag = applied.etag.clone();
         guard.config = applied.config.clone();
         guard.last_reload_error = None;
+        drop(guard);
+
+        self.route_resolver.on_config_updated(&applied.config);
 
         Ok(applied)
     }

@@ -222,6 +222,16 @@ impl DaemonConfig {
             });
         }
 
+        for (name, gw) in &self.gateways {
+            if gw.mode == GatewayMode::NativeAuth
+                && (gw.base_url.is_some() || gw.api_key.is_some())
+            {
+                return Err(ConfigError::Validation(format!(
+                    "native_auth gateway '{name}' must not configure base_url or api_key overrides"
+                )));
+            }
+        }
+
         for (name, provider) in &self.providers {
             if !self.gateways.contains_key(&provider.gateway) {
                 return Err(ConfigError::Validation(format!(
@@ -361,11 +371,23 @@ pub struct GatewayConfig {
     pub status_url: Option<String>,
     #[serde(default)]
     pub status_api_key: Option<SecretRef>,
+    /// Host-only path to an `ai-usage` JSON snapshot file; remote API cannot mutate this.
+    #[serde(default)]
+    pub status_file: Option<PathBuf>,
+    /// Host-only command emitting an `ai-usage` JSON snapshot on stdout; remote API cannot mutate this.
+    #[serde(default)]
+    pub status_command: Option<String>,
     #[serde(default)]
     pub models_path: Option<String>,
+    /// Optional CLI args passed to the Harness binary to verify `native_auth` status.
+    #[serde(default)]
+    pub auth_check_args: Option<Vec<String>>,
+    /// Host-only path to a local auth credential file verified for `native_auth`; remote API cannot mutate this.
+    #[serde(default)]
+    pub auth_file: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderConfig {
     pub gateway: String,
@@ -375,6 +397,25 @@ pub struct ProviderConfig {
     pub max_usd: Option<f64>,
     #[serde(default)]
     pub max_usage_age_seconds: Option<u64>,
+    #[serde(default)]
+    pub status_url: Option<String>,
+    #[serde(default)]
+    pub status_api_key: Option<SecretRef>,
+    /// Host-only path to an `ai-usage` JSON snapshot file; remote API cannot mutate this.
+    #[serde(default)]
+    pub status_file: Option<PathBuf>,
+    /// Host-only command emitting an `ai-usage` JSON snapshot on stdout; remote API cannot mutate this.
+    #[serde(default)]
+    pub status_command: Option<String>,
+    /// Optional provider ID inside `ai-usage` snapshots when different from the TOML key.
+    #[serde(default)]
+    pub usage_provider_id: Option<String>,
+}
+
+impl ProviderConfig {
+    pub fn is_budgeted(&self) -> bool {
+        self.max_percent.is_some() || self.max_usd.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -421,6 +462,8 @@ pub struct RoutingConfig {
     pub strategy: RouteStrategy,
     #[serde(default)]
     pub max_usage_age_seconds: Option<u64>,
+    #[serde(default)]
+    pub poll_interval_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -449,6 +492,8 @@ pub struct DaemonProjectConfig {
     pub budgets: AttemptBudgetsLayer,
     #[serde(default)]
     pub routing: ProjectRoutingLayer,
+    #[serde(default)]
+    pub routes: ProjectRoutesLayer,
 }
 
 impl DaemonProjectConfig {
@@ -463,6 +508,7 @@ impl DaemonProjectConfig {
             concurrency: self.concurrency.clone(),
             budgets: self.budgets.clone(),
             routing: self.routing.clone(),
+            routes: self.routes.clone(),
         }
     }
 }
@@ -527,6 +573,8 @@ pub struct RepoConfig {
     pub budgets: AttemptBudgetsLayer,
     #[serde(default)]
     pub routing: ProjectRoutingLayer,
+    #[serde(default)]
+    pub routes: ProjectRoutesLayer,
 }
 
 impl RepoConfig {
@@ -599,6 +647,7 @@ impl RepoConfig {
             concurrency: self.concurrency.clone(),
             budgets: self.budgets.clone(),
             routing: self.routing.clone(),
+            routes: self.routes.clone(),
         }
     }
 }
@@ -628,6 +677,8 @@ pub struct PolicyLayer {
     pub budgets: AttemptBudgetsLayer,
     #[serde(default)]
     pub routing: ProjectRoutingLayer,
+    #[serde(default)]
+    pub routes: ProjectRoutesLayer,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -713,6 +764,14 @@ pub struct ProjectRoutingLayer {
     pub enabled_routes: Option<Vec<String>>,
     #[serde(default)]
     pub strategy: Option<RouteStrategy>,
+}
+
+/// Narrowing-only Project Route allowlist (`[routes] enabled = [...]`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectRoutesLayer {
+    #[serde(default)]
+    pub enabled: Option<Vec<String>>,
 }
 
 /// Generates JSON Schema (Draft 2020-12) for the requested TOML config layer.

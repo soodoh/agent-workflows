@@ -24,11 +24,13 @@ use tower_http::trace::TraceLayer;
 
 use crate::API_VERSION;
 use crate::api::{
-    ApiErrorBody, ConfigGetResponse, ConfigReloadResponse, HealthResponse,
-    ProjectConfigGetResponse, PutSecretRequest, SecretDeleteResponse, SecretListEntry,
-    SecretListResponse, SecretMetadataResponse, StatusResponse,
+    ApiErrorBody, AttentionListResponse, ConfigGetResponse, ConfigReloadResponse, HealthResponse,
+    ProjectConfigGetResponse, PutSecretRequest, ResolveRouteRequest, ResolveRouteResponse,
+    RoutingStatusResponse, SecretDeleteResponse, SecretListEntry, SecretListResponse,
+    SecretMetadataResponse, SmokeRequest, StatusResponse,
 };
 use crate::auth::{RequestOrigin, operator_auth_middleware};
+use crate::forwarder::LoopbackGatewayForwarder;
 use crate::state::{DaemonApiError, DaemonError, DaemonState};
 
 pub struct DaemonLaunchOptions {
@@ -42,6 +44,8 @@ pub struct DaemonLaunchOptions {
     pub enable_signals: bool,
     pub enable_file_watch: bool,
     pub watcher_debounce: Duration,
+    pub enable_routing_poller: bool,
+    pub routing_poll_interval: Option<Duration>,
 }
 
 impl DaemonLaunchOptions {
@@ -57,6 +61,8 @@ impl DaemonLaunchOptions {
             enable_signals: true,
             enable_file_watch: true,
             watcher_debounce: Duration::from_millis(200),
+            enable_routing_poller: true,
+            routing_poll_interval: None,
         }
     }
 }
@@ -67,6 +73,7 @@ pub struct RunningDaemon {
     state: Arc<DaemonState>,
     socket_path: PathBuf,
     tcp_addr: Option<SocketAddr>,
+    forwarder_addr: SocketAddr,
     shutdown: CancellationToken,
     tasks: Vec<JoinHandle<()>>,
     _watcher: Option<RecommendedWatcher>,
@@ -89,6 +96,10 @@ impl RunningDaemon {
         self.tcp_addr
     }
 
+    pub fn forwarder_addr(&self) -> SocketAddr {
+        self.forwarder_addr
+    }
+
     pub fn shutdown_token(&self) -> CancellationToken {
         self.shutdown.clone()
     }
@@ -102,6 +113,9 @@ impl RunningDaemon {
 
     pub async fn shutdown(self) {
         self.shutdown.cancel();
+        if let Some(forwarder) = self.state.forwarder() {
+            forwarder.shutdown().await;
+        }
         for task in self.tasks {
             let _ = task.await;
         }
@@ -176,6 +190,24 @@ impl Daemon {
         let shutdown = CancellationToken::new();
         let mut tasks = Vec::new();
 
+        // Start Daemon-local loopback Gateway forwarder on 127.0.0.1:0 (ADR-0007)
+        let forwarder = Arc::new(
+            LoopbackGatewayForwarder::start(options.clock.clone(), shutdown.clone()).await?,
+        );
+        let forwarder_addr = forwarder.addr();
+        state.set_forwarder(forwarder);
+
+        // Optional background routing poller keeping ai-usage & /models warm (ADR-0008)
+        if options.enable_routing_poller {
+            let state_for_poll = state.clone();
+            let handle = state.route_resolver().spawn_poller(
+                move || state_for_poll.snapshot().config,
+                options.routing_poll_interval,
+                shutdown.clone(),
+            );
+            tasks.push(handle);
+        }
+
         // Spawn UDS Axum server (LocalUds origin)
         let uds_router = build_router(state.clone(), RequestOrigin::LocalUds);
         let uds_cancel = shutdown.clone();
@@ -237,6 +269,7 @@ impl Daemon {
             state,
             socket_path: options.socket_path,
             tcp_addr,
+            forwarder_addr,
             shutdown,
             tasks,
             _watcher: watcher,
@@ -394,6 +427,10 @@ pub fn build_router(state: Arc<DaemonState>, origin: RequestOrigin) -> Router {
                 .delete(handle_delete_secret)
                 .get(handle_get_secret_forbidden),
         )
+        .route("/api/v1/routing/status", get(handle_routing_status))
+        .route("/api/v1/routing/resolve", post(handle_routing_resolve))
+        .route("/api/v1/attention", get(handle_list_attention))
+        .route("/api/v1/smoke", post(handle_smoke))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             operator_auth_middleware,
@@ -705,6 +742,51 @@ async fn handle_get_secret_forbidden(AxumPath(name): AxumPath<String>) -> Respon
         }),
     )
         .into_response()
+}
+
+async fn handle_routing_status(State(state): State<Arc<DaemonState>>) -> Json<RoutingStatusResponse> {
+    let snap = state.snapshot();
+    Json(state.route_resolver().status_snapshot(&snap.config))
+}
+
+async fn handle_routing_resolve(
+    State(state): State<Arc<DaemonState>>,
+    Json(req): Json<ResolveRouteRequest>,
+) -> Json<ResolveRouteResponse> {
+    let snap = state.snapshot();
+    let repo_cfg = req
+        .project_id
+        .as_deref()
+        .and_then(|id| snap.config.projects.get(id))
+        .and_then(|p| state.load_project_repo_config(&p.path));
+    let res = state
+        .route_resolver()
+        .resolve_for_dequeue(&snap.config, &req, repo_cfg.as_ref())
+        .await;
+    Json(res)
+}
+
+async fn handle_list_attention(State(state): State<Arc<DaemonState>>) -> Json<AttentionListResponse> {
+    Json(AttentionListResponse {
+        items: state.route_resolver().attention_items(),
+    })
+}
+
+async fn handle_smoke(
+    State(state): State<Arc<DaemonState>>,
+    Json(req): Json<SmokeRequest>,
+) -> Json<aw_core::routing::SmokeReport> {
+    let snap = state.snapshot();
+    let repo_cfg = req
+        .project_id
+        .as_deref()
+        .and_then(|id| snap.config.projects.get(id))
+        .and_then(|p| state.load_project_repo_config(&p.path));
+    let report = state
+        .route_resolver()
+        .run_smoke(&snap.config, &req, repo_cfg.as_ref())
+        .await;
+    Json(report)
 }
 
 fn secret_error_response(err: SecretError) -> Response {
